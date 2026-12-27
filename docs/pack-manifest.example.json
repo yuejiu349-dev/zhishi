@@ -1,0 +1,82 @@
+{
+  "$comment": "知师 .zspack manifest 两个示例。真实包内文件名固定为 manifest.json，signature.ed25519 单独存放，签名对象是本文件规范化 JSON（键排序、无空白）。",
+  "resource_pack": {
+    "spec": "zspack/1",
+    "id": "cn.zhishi.chem.junior",
+    "name": "初中化学资源包（人教版）",
+    "version": "1.2.0",
+    "kind": "resource",
+    "core_compat": ">=1.2.0 <2.0.0",
+    "description": "人教版九年级化学章节结构、12 个教案模板、8 个实验素材与常用教具清单。",
+    "author": { "name": "知师官方", "contact": "support@example.com" },
+    "license": "proprietary-content",
+    "locale": ["zh-CN"],
+    "created_at": "2026-11-25T00:00:00Z",
+    "payload": {
+      "size_bytes": 18432102,
+      "sha256": "3f1c9a7e5b2d4c8e0a6f1b3d5c7e9a2b4d6f8c0e2a4b6d8f0c2e4a6b8d0f2c4e",
+      "files": [
+        { "path": "payload/chapters/renjiao-9.json", "size": 42110, "sha256": "…" },
+        { "path": "payload/templates/lesson-default.json", "size": 3120, "sha256": "…" },
+        { "path": "payload/assets/exp-kmno4.png", "size": 184320, "sha256": "…" }
+      ]
+    },
+    "capabilities": [],
+    "data": {
+      "namespace": "ext_cn_zhishi_chem_junior",
+      "schema_version": 1,
+      "migrations": ["migrations/V001__init.sql"],
+      "drops_on_uninstall": false
+    },
+    "dependencies": [],
+    "conflicts": [],
+    "signature": {
+      "alg": "ed25519",
+      "key_id": "zhishi-official-2026",
+      "signed_at": "2026-11-25T00:00:00Z"
+    }
+  },
+  "declarative_pack": {
+    "spec": "zspack/1",
+    "id": "cn.zhishi.admin.jiaoyanzu",
+    "name": "教研组活动事务模板",
+    "version": "1.0.3",
+    "kind": "declarative",
+    "core_compat": ">=1.2.0 <1.4.0",
+    "description": "新增 3 种行政事务类型（教研活动、公开课申报、教学检查）及其字段 schema 与工作流定义，不含任何可执行代码。",
+    "author": { "name": "知师官方" },
+    "license": "CC-BY-4.0",
+    "locale": ["zh-CN"],
+    "created_at": "2026-11-25T00:00:00Z",
+    "payload": {
+      "size_bytes": 48211,
+      "sha256": "9a2b4d6f8c0e2a4b6d8f0c2e4a6b8d0f2c4e6a8b0d2f4c6e8a0b2d4f6c8e0a2b",
+      "files": [
+        { "path": "payload/task_types/jiaoyanzu.json", "size": 6210, "sha256": "…" },
+        { "path": "payload/workflows/jiaoyanzu-flow.json", "size": 3180, "sha256": "…" },
+        { "path": "payload/templates/checklist.xlsx", "size": 21044, "sha256": "…" }
+      ]
+    },
+    "capabilities": ["core:admin.tasktypes.write", "store:kv"],
+    "data": {
+      "namespace": "ext_cn_zhishi_admin_jiaoyanzu",
+      "schema_version": 1,
+      "migrations": [],
+      "drops_on_uninstall": false
+    },
+    "dependencies": [{ "id": "cn.zhishi.chem.junior", "min_version": "1.0.0", "optional": true }],
+    "conflicts": [],
+    "signature": {
+      "alg": "ed25519",
+      "key_id": "zhishi-official-2026",
+      "signed_at": "2026-11-25T00:00:00Z"
+    }
+  },
+  "notes": [
+    "kind=resource：payload 只能是数据与素材，不得含 .dll/.exe/.js 等可执行文件；安装时核心会扫描并拒绝。",
+    "kind=declarative：payload 只能是 JSON 定义与被核心解释的模板，不含代码。",
+    "kind=feature：V1 不对外开放，仅官方内置模块使用同一 manifest 结构做启用/停用记录。",
+    "capabilities 为空表示不需要任何核心数据访问；申请项在安装时逐条展示并由教师同意。",
+    "migrations 只允许 CREATE/ALTER ext_<namespace>_* 前缀的表；越界安装器直接拒绝。"
+  ]
+}

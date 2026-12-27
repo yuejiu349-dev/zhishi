@@ -1,0 +1,173 @@
+{
+  "failed": 0,
+  "generated_at": "2026-11-25T12:15:19Z",
+  "items": [
+    {
+      "detail": "Dpapi，耗时 6 ms",
+      "id": "T01a",
+      "name": "设备 A 生成主密钥 MK（DPAPI 保护）",
+      "status": "PASS"
+    },
+    {
+      "detail": "4.6.1 community / SQLite 3.46.1 / 52 张表 / FK 干净 / 库文件 4096 字节",
+      "id": "T01b",
+      "name": "SQLCipher 建库并执行真实 P0 schema",
+      "status": "PASS"
+    },
+    {
+      "detail": "附件明文 65608 字节 → 密文 65636 字节；teachers=2 classes=1 students=3 lessons=1 lesson_versions=1 open_lessons=1 teaching_assignments=1 attachments=1；密文中无明文姓名",
+      "id": "T02",
+      "name": "播种教师/班级/学生/教案/公开课 + 附件加密落盘",
+      "status": "PASS"
+    },
+    {
+      "detail": "757760 字节，students=3 行一致，未要求输入口令",
+      "id": "T03",
+      "name": "本机自动备份（无口令，checkpoint + 复制）",
+      "status": "PASS"
+    },
+    {
+      "detail": "另一台设备的密钥打不开本机备份 → 结论成立",
+      "id": "T03b",
+      "name": "本机自动备份不能跨设备（这就是必须双通道的原因）",
+      "status": "PASS"
+    },
+    {
+      "detail": "app_meta.wal_probe 已写入，page_count=185（未强制落盘）",
+      "id": "T04a",
+      "name": "写入仅存在于 WAL 的记录（不 checkpoint）",
+      "status": "PASS"
+    },
+    {
+      "detail": "总耗时 3256 ms（Argon2id 135 ms）／库负载 757760 字节／附件 1 个／schema 1.2.2",
+      "id": "T04",
+      "name": "用恢复口令导出口令保护的迁移包",
+      "status": "PASS"
+    },
+    {
+      "detail": "wal_probe=only-in-wal，导出库 52 张表（sqlcipher_export 读到了 WAL 内容）",
+      "id": "T05",
+      "name": "导出库确实捕获了 WAL 中未 checkpoint 的数据",
+      "status": "PASS"
+    },
+    {
+      "detail": "A 目录（含 device.mk 与 data.db，共 758022 字节）已删除；只剩迁移包",
+      "id": "T06",
+      "name": "删除设备 A 全部数据（模拟旧电脑损坏/丢失）",
+      "status": "PASS"
+    },
+    {
+      "detail": "Dpapi",
+      "id": "T07a",
+      "name": "设备 B 初始化（全新设备，自己的 MK）",
+      "status": "PASS"
+    },
+    {
+      "detail": "B 已有库 757760 字节，含 b_old_marker",
+      "id": "T07b",
+      "name": "设备 B 上已存在旧数据（用于验证恢复不破坏它）",
+      "status": "PASS"
+    },
+    {
+      "detail": "按预期拒绝 → 恢复口令错误（或包被篡改）：无法解出包密钥。口令无法找回，请确认是否记错",
+      "id": "T07c",
+      "name": "错误口令恢复必须失败",
+      "status": "PASS"
+    },
+    {
+      "detail": "原库哈希与字节完全一致，未被覆盖",
+      "id": "T07d",
+      "name": "错误口令失败后，B 的原库一个字节都没变",
+      "status": "PASS"
+    },
+    {
+      "detail": "744 ms／52 张表／integrity=ok／附件 1 个",
+      "id": "T08",
+      "name": "正确口令恢复到设备 B（原子替换）",
+      "status": "PASS"
+    },
+    {
+      "detail": "旧标记已清除，A 的 install_id 已就位（符合整库恢复语义）",
+      "id": "T08b",
+      "name": "恢复是整库替换：B 的旧标记消失，A 的数据到位",
+      "status": "PASS"
+    },
+    {
+      "detail": "学生=张三 班级=初三(2)班 教师=王老师 教案=氧气的实验室制法 公开课=氧气的性质（校级公开课）；wal_probe=only-in-wal；写入后 lessons=2 行；integrity=ok",
+      "id": "T09",
+      "name": "恢复后可查询、可继续写入、跨表关系完整",
+      "status": "PASS"
+    },
+    {
+      "detail": "d86f354a4ef0e83b… 与源一致（65608 字节）；解密后含姓名=true",
+      "id": "T10",
+      "name": "附件解密后与原文 SHA-256 一致",
+      "status": "PASS"
+    },
+    {
+      "detail": "已翻转第 378880 字节",
+      "id": "T11",
+      "name": "负载被篡改一字节 → 必须拒绝恢复",
+      "status": "PASS"
+    },
+    {
+      "detail": "按预期拒绝 → 数据库负载 SHA-256 不匹配（文件损坏或被篡改）：期望 2c1bd08531159306…，实际 7a8e46c3f81feba9…",
+      "id": "T11b",
+      "name": "篡改包被 SHA-256 校验拦截",
+      "status": "PASS"
+    },
+    {
+      "detail": "库文件字节未变",
+      "id": "T11c",
+      "name": "篡改包被拒后 B 的库未受影响",
+      "status": "PASS"
+    },
+    {
+      "detail": "按预期中止，目标库字节未变，仍可继续使用",
+      "id": "T12a",
+      "name": "故障注入：rekey 后中断",
+      "status": "PASS"
+    },
+    {
+      "detail": "按预期中止，目标库字节未变，仍可继续使用",
+      "id": "T12b",
+      "name": "故障注入：附件就位、提交前中断",
+      "status": "PASS"
+    },
+    {
+      "detail": "students=3，integrity=ok",
+      "id": "T12c",
+      "name": "中断之后库仍可正常打开与查询",
+      "status": "PASS"
+    },
+    {
+      "detail": "757760 字节内 5 个敏感串全部未命中；明文 SQLite 文件头=false",
+      "id": "T13",
+      "name": "库文件内搜不到明文学生姓名与课题",
+      "status": "PASS"
+    },
+    {
+      "detail": "format_version=99",
+      "id": "T14",
+      "name": "构造高版本包并验证被明确拒绝",
+      "status": "PASS"
+    },
+    {
+      "detail": "按预期拒绝 → 包版本 99 高于本程序支持的 1，请升级软件后再恢复",
+      "id": "T14b",
+      "name": "高版本包被拒（不会硬着头皮恢复）",
+      "status": "PASS"
+    },
+    {
+      "detail": "m=64MiB t=3 p=4 → 135 ms（三次 [131, 135, 136]）；单核约 7.4 次猜测/秒",
+      "id": "T15",
+      "name": "Argon2id 在本机的实际耗时（3 次取中位）",
+      "status": "PASS"
+    }
+  ],
+  "passed": 27,
+  "result": "PASS",
+  "tool": "t0-backup-verify",
+  "total": 27,
+  "version": "0.1.0"
+}

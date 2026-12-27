@@ -1,0 +1,659 @@
+%% 知师 ZHISHI · V1.2.1 完整 ER（P0 51 张表）
+%% 渲染：VS Code Mermaid 插件 / mermaid.live
+%% 约定：
+%%   1. 只画 P0 实体；P1/P2 见 db/v1.2.1/preview_p1_p2.sql，刻意不进本图，避免"设计即事实"
+%%   2. 归属空间（scope_type + scope_id + created_by）是多态列，Mermaid 无法表达多态外键，
+%%      故只写字段、不画成关系线；一致性由 SQL 触发器 + v_scope_orphans 保证
+%%   3. 关系线只画数据库里真实存在的外键；没有外键的引用（如 audit_log.actor_teacher_id）不画
+%%   4. students 不挂 class_id：班级归属一律由 student_class_history 派生，这是防"升年级覆盖历史"的关键
+erDiagram
+
+  %% ================= 组织 / 教师 / 学科 =================
+  schools ||--o{ teacher_employments : "任职单位"
+  teachers ||--o{ teacher_employments : "任职历史"
+
+  schools {
+    TEXT id PK
+    TEXT name
+    TEXT region
+    TEXT created_at
+  }
+  teachers {
+    TEXT id PK
+    TEXT name
+    TEXT staff_no "UK(部分)"
+    TEXT primary_subject_id FK
+    TEXT status "active|left|retired"
+    TEXT deleted_at
+  }
+  teacher_employments {
+    TEXT id PK
+    TEXT teacher_id FK
+    TEXT school_id FK
+    TEXT start_date
+    TEXT end_date "NULL=至今"
+    TEXT employment_type
+    TEXT status
+  }
+  subjects {
+    TEXT id PK
+    TEXT code "UK"
+    TEXT name
+    TEXT stage
+  }
+  academic_years {
+    TEXT id PK
+    TEXT name "UK"
+    TEXT start_date
+    TEXT end_date
+    INTEGER is_current "UK(部分)"
+  }
+  semesters {
+    TEXT id PK
+    TEXT academic_year_id FK
+    INTEGER seq
+    TEXT start_date
+    TEXT end_date
+    INTEGER is_current
+  }
+  academic_years ||--o{ semesters : "含"
+  subjects ||--o{ teachers : "主教学科"
+  subjects ||--o{ teaching_assignments : "任教学科"
+
+  %% ================= 班级 / 学生 / 历史 =================
+  academic_years ||--o{ classes : "学年"
+  classes ||--o{ student_class_history : "历史成员"
+  students ||--o{ student_class_history : "就读历史"
+  semesters ||--o{ student_class_history : "学期"
+
+  classes {
+    TEXT id PK
+    TEXT academic_year_id FK
+    TEXT name
+    TEXT grade
+    INTEGER class_no
+    TEXT status "active|graduated|archived"
+    INTEGER row_version
+    TEXT deleted_at
+  }
+  students {
+    TEXT id PK
+    TEXT student_no "UK(部分)"
+    TEXT name
+    TEXT gender
+    INTEGER birth_year "仅年份"
+    TEXT guardian_name
+    TEXT guardian_phone
+    TEXT enrolled_status
+    INTEGER row_version
+    TEXT deleted_at
+  }
+  student_class_history {
+    TEXT id PK
+    TEXT student_id FK
+    TEXT class_id FK
+    TEXT semester_id FK
+    TEXT enrolled_on
+    TEXT left_on "NULL=在读"
+    TEXT reason
+  }
+
+  %% ================= 任教关系（学科） =================
+  teachers ||--o{ teaching_assignments : "任教"
+  classes ||--o{ teaching_assignments : "被任教"
+  semesters ||--o{ teaching_assignments : "学期"
+  teaching_assignments |o--o| teaching_assignments : "代课替代"
+
+  teaching_assignments {
+    TEXT id PK
+    TEXT teacher_id FK
+    TEXT class_id FK
+    TEXT subject_id FK "NOT NULL"
+    TEXT semester_id FK
+    TEXT assignment_kind "regular|temporary|long_term_substitute"
+    TEXT start_date
+    TEXT end_date "结束关系只填这里，不删行"
+    TEXT status "planned|active|ended"
+    TEXT replaced_assignment_id FK
+    TEXT voided_at "作废时间，终态"
+    TEXT void_reason "作废原因，必填且>=4字"
+  }
+
+  %% ================= 班级管理关系（角色，无学科） =================
+  teachers ||--o{ class_management_roles : "担任"
+  classes ||--o{ class_management_roles : "管理岗"
+  semesters ||--o{ class_management_roles : "学期"
+  class_management_roles |o--o| class_management_roles : "代理替代"
+
+  class_management_roles {
+    TEXT id PK
+    TEXT teacher_id FK
+    TEXT class_id FK
+    TEXT semester_id FK
+    TEXT role "homeroom|assistant_homeroom|grade_coordinator"
+    INTEGER is_acting
+    TEXT start_date
+    TEXT end_date "结束关系只填这里，不删行"
+    TEXT status
+    TEXT replaced_role_id FK
+    TEXT voided_at "作废时间，终态"
+    TEXT void_reason "作废原因，必填且>=4字"
+  }
+
+  %% ================= 教材 / 章节 / 教案 =================
+  subjects ||--o{ textbooks : "学科"
+  textbooks ||--o{ chapters : "章节树"
+  chapters |o--o{ chapters : "父子"
+  textbooks ||--o{ lessons : "教材"
+  chapters ||--o{ lessons : "章节"
+  lesson_templates ||--o{ lessons : "模板"
+  semesters |o--o{ lessons : "学期"
+  teaching_assignments |o--o{ lessons : "归属任教"
+  teachers ||--o{ lessons : "所有者"
+  lessons ||--o{ lesson_versions : "版本"
+  lesson_versions |o--o| lesson_versions : "父版本"
+
+  textbooks {
+    TEXT id PK
+    TEXT subject_id FK
+    TEXT name
+    TEXT edition
+    TEXT grade
+  }
+  chapters {
+    TEXT id PK
+    TEXT textbook_id FK
+    TEXT parent_id FK
+    INTEGER seq
+    TEXT title
+  }
+  lesson_templates {
+    TEXT id PK
+    TEXT name
+    TEXT subject_id FK
+    TEXT structure_json
+    INTEGER is_builtin
+  }
+  lessons {
+    TEXT id PK
+    TEXT author_teacher_id FK "作者，不可变（≠ 归属空间）"
+    TEXT scope_type "personal|class|school"
+    TEXT scope_id "多态"
+    TEXT created_by FK
+    TEXT title
+    TEXT subject_id FK
+    TEXT textbook_id FK
+    TEXT chapter_id FK
+    TEXT semester_id FK
+    TEXT teaching_assignment_id FK
+    TEXT template_id FK
+    TEXT current_version_id
+    TEXT status
+    TEXT visibility
+    INTEGER row_version
+    TEXT deleted_at
+  }
+  lesson_versions {
+    TEXT id PK
+    TEXT lesson_id FK
+    INTEGER version_no
+    TEXT source "manual|ai_draft|ai_edited|import"
+    TEXT parent_version_id FK
+    TEXT content_json
+    TEXT ai_request_id
+  }
+
+  %% ================= 教学资源 =================
+  teachers ||--o{ teaching_materials : "上传"
+  attachments |o--o{ teaching_materials : "文件"
+  teaching_materials {
+    TEXT id PK
+    TEXT author_teacher_id FK
+    TEXT scope_type
+    TEXT scope_id
+    TEXT created_by FK
+    TEXT title
+    TEXT kind
+    TEXT attachment_id FK
+    TEXT subject_id FK
+    TEXT deleted_at
+  }
+
+  %% ================= 行政事务（单库归档） =================
+  admin_task_types ||--o{ admin_tasks : "类型"
+  admin_task_types ||--o{ admin_task_templates : "模板"
+  admin_tasks ||--o{ admin_task_field_values : "自定义字段值"
+  admin_tasks ||--o{ admin_task_materials : "材料清单"
+  admin_tasks ||--o{ admin_task_events : "事件流"
+  academic_years |o--o{ archive_batches : "归档学年"
+  archive_batches |o--o{ admin_tasks : "归档批次"
+  classes |o--o{ admin_tasks : "关联班级"
+
+  admin_task_types {
+    TEXT id PK
+    TEXT name "UK"
+    TEXT field_schema_json
+    TEXT checklist_template_json
+    TEXT workflow_json
+  }
+  admin_tasks {
+    TEXT id PK
+    TEXT type_id FK
+    TEXT scope_type
+    TEXT scope_id
+    TEXT created_by FK
+    TEXT title
+    TEXT due_at
+    TEXT status "todo|doing|blocked|done|cancelled"
+    INTEGER priority
+    TEXT related_class_id FK
+    TEXT archived_at "非空=只读"
+    TEXT archive_batch_id
+    INTEGER row_version
+  }
+  admin_task_field_values {
+    TEXT task_id PK
+    TEXT field_key PK
+    TEXT value_json
+  }
+  admin_task_materials {
+    TEXT id PK
+    TEXT task_id FK
+    TEXT name
+    INTEGER required
+    TEXT attachment_id FK
+    TEXT status
+  }
+  admin_task_events {
+    TEXT id PK
+    TEXT task_id FK
+    TEXT kind
+    TEXT at
+  }
+  admin_task_templates {
+    TEXT id PK
+    TEXT type_id FK
+    TEXT name
+    TEXT attachment_id FK
+  }
+  archive_batches {
+    TEXT id PK
+    TEXT kind
+    TEXT academic_year_id FK
+    INTEGER item_count
+    TEXT created_at
+    TEXT restored_at
+  }
+
+  %% ================= 公开课（含离线分享） =================
+  teachers ||--o{ open_lessons : "主讲/所有者"
+  classes |o--o{ open_lessons : "授课班级"
+  lessons |o--o{ open_lessons : "关联教案"
+  textbooks |o--o{ open_lessons : "教材"
+  open_lessons ||--o{ open_lesson_materials : "材料"
+  open_lessons ||--o{ open_lesson_observations : "评课"
+  open_lessons ||--o{ open_lesson_reflections : "反思"
+  open_lessons ||--o{ case_exports : "导出分享包"
+  open_lessons ||--o| case_lineage : "副本血缘"
+  open_lessons |o--o{ case_lineage : "被引用为来源"
+
+  open_lessons {
+    TEXT id PK
+    TEXT author_teacher_id FK "作者，不可变（≠ 归属空间）"
+    TEXT scope_type
+    TEXT scope_id
+    TEXT created_by FK
+    TEXT title
+    TEXT subject_id FK
+    TEXT class_id FK
+    TEXT lesson_id FK
+    TEXT lesson_date
+    TEXT lesson_type
+    TEXT status
+    TEXT relation "original|adapted|reused"
+    TEXT visibility
+    TEXT archived_at
+    TEXT archive_batch_id
+  }
+  open_lesson_materials {
+    TEXT id PK
+    TEXT open_lesson_id FK
+    TEXT kind
+    TEXT attachment_id FK
+    TEXT lesson_version_id FK
+    INTEGER seq
+  }
+  open_lesson_observations {
+    TEXT id PK
+    TEXT open_lesson_id FK
+    TEXT observer_name
+    TEXT score_json
+    TEXT comments
+  }
+  open_lesson_reflections {
+    TEXT id PK
+    TEXT open_lesson_id FK
+    TEXT stage "pre|post"
+    INTEGER version_no
+    TEXT content
+  }
+  case_exports {
+    TEXT id PK
+    TEXT open_lesson_id FK
+    INTEGER format_version
+    TEXT file_name
+    TEXT file_sha256
+    INTEGER encrypted
+    INTEGER includes_media
+    INTEGER includes_observer
+    TEXT manifest_json
+  }
+  case_lineage {
+    TEXT id PK
+    TEXT case_id FK "UK"
+    TEXT source_kind "internal|zscase"
+    TEXT source_case_id FK
+    TEXT source_package_uid
+    TEXT source_package_sha256
+    TEXT source_author_name
+    TEXT source_author_ref_hash
+  }
+
+  %% ================= 成长引擎（教师侧） =================
+  teachers ||--o{ usage_events : "行为流"
+  usage_events |o--o| profile_evidence : "聚合为证据"
+  teachers ||--o{ profile_items : "画像项"
+  profile_items ||--o{ learning_feedback : "反馈"
+  profile_items ||--o{ adaptation_history : "适应动作"
+  teachers ||--o{ growth_log : "成长日志"
+
+  usage_events {
+    TEXT id PK
+    TEXT occurred_at
+    TEXT teacher_id FK
+    TEXT module
+    TEXT action
+    TEXT session_id
+    INTEGER is_special_period
+  }
+  profile_evidence {
+    TEXT id PK
+    TEXT item_kind
+    TEXT independence_key "UK(item_kind,key)"
+    TEXT occurred_on
+    REAL weight
+    INTEGER is_special_period
+  }
+  profile_items {
+    TEXT id PK
+    TEXT teacher_id FK
+    INTEGER layer "1|2|3"
+    TEXT level "teacher_stated|system_observed|system_inferred|teacher_confirmed"
+    TEXT content
+    REAL confidence
+    TEXT evidence_ids_json
+    TEXT status
+    TEXT expires_at
+  }
+  adaptation_history {
+    TEXT id PK
+    TEXT teacher_id FK
+    TEXT item_id FK
+    TEXT kind
+    TEXT applied_at
+    TEXT reverted_at
+    INTEGER teacher_locked
+  }
+  learning_feedback {
+    TEXT id PK
+    TEXT item_id FK
+    TEXT kind
+  }
+  growth_log {
+    TEXT id PK
+    TEXT teacher_id FK
+    TEXT at
+    TEXT kind
+    TEXT title
+  }
+  growth_settings {
+    TEXT key PK
+    TEXT value
+  }
+
+  %% ================= AI =================
+  ai_providers ||--o{ ai_requests : "调用"
+  data_grants |o--o| ai_requests : "授权依据"
+  teachers ||--o{ data_grants : "授出"
+
+  ai_providers {
+    TEXT id PK
+    TEXT name
+    TEXT kind "openai_compatible|deepseek|ollama"
+    TEXT base_url
+    TEXT default_model "自由文本"
+    TEXT key_ref "dpapi:..."
+    INTEGER is_default
+    TEXT status
+  }
+  data_grants {
+    TEXT id PK
+    TEXT teacher_id FK
+    TEXT purpose
+    TEXT level "L0|L1|L2"
+    TEXT scope_json
+    TEXT payload_hash
+    INTEGER include_names
+    TEXT expires_at
+    TEXT revoked_at
+  }
+  ai_requests {
+    TEXT id PK
+    TEXT teacher_id FK
+    TEXT provider_id FK
+    TEXT model
+    TEXT purpose
+    TEXT grant_id FK
+    TEXT status
+  }
+
+  %% ================= 扩展包 =================
+  packs ||--o{ pack_migrations : "包内迁移"
+  packs {
+    TEXT id PK
+    TEXT name
+    TEXT version
+    TEXT kind "resource|declarative"
+    TEXT core_compat
+    INTEGER data_schema_version
+    TEXT status
+    INTEGER signature_verified
+  }
+  pack_migrations {
+    TEXT pack_id PK
+    INTEGER version PK
+    TEXT checksum
+  }
+
+  %% ================= 附件 / 审计 / 撤销 / 备份 / 授权 =================
+  attachments ||--o{ attachment_links : "被引用"
+  teachers ||--o{ share_grants : "授出"
+  teachers |o--o{ undo_snapshots : "撤销人"
+
+  attachments {
+    TEXT id PK
+    TEXT sha256 "UK(部分,存活行)"
+    TEXT file_name
+    TEXT mime
+    INTEGER size_bytes
+    TEXT enc "aes-gcm|none"
+    TEXT deleted_at
+  }
+  attachment_links {
+    TEXT id PK
+    TEXT attachment_id FK
+    TEXT link_type
+    TEXT link_id "多态"
+  }
+  audit_log {
+    TEXT id PK
+    TEXT at
+    TEXT actor_teacher_id "无FK,允许离任"
+    TEXT action
+    TEXT object_type
+    TEXT object_ref_hash "学生只存哈希"
+    TEXT scope_type
+    TEXT result
+    TEXT retention_until
+  }
+  undo_snapshots {
+    TEXT id PK
+    TEXT op_id
+    TEXT entity
+    TEXT entity_id
+    TEXT before_json
+    TEXT undone_at
+  }
+  backups {
+    TEXT id PK
+    TEXT kind "auto|manual|external|pre_upgrade|pre_restore"
+    TEXT target_kind "local|removable|network"
+    TEXT path
+    TEXT sha256
+    INTEGER schema_version
+    TEXT enc "machine_key|passphrase"
+    TEXT kdf
+    TEXT wrapped_dek
+    INTEGER includes_media
+  }
+  share_grants {
+    TEXT id PK
+    TEXT grantor_teacher_id FK
+    TEXT grantee_type
+    TEXT grantee_id
+    TEXT resource_type
+    TEXT resource_id
+    TEXT actions
+    TEXT revoked_at
+  }
+  custom_fields {
+    TEXT id PK
+    TEXT entity
+    TEXT field_key
+    TEXT label
+    TEXT type
+  }
+
+  %% ================= 系统 =================
+  app_meta {
+    TEXT key PK
+    TEXT value
+    TEXT updated_at
+  }
+  schema_migrations {
+    INTEGER version PK
+    TEXT name
+    TEXT checksum
+    TEXT applied_at
+  }
+  maintenance_windows {
+    TEXT id PK
+    TEXT target_table "唯一放行物理清理的表"
+    TEXT reason ">=8字，进审计"
+    TEXT requested_by
+    TEXT opened_at
+    TEXT expires_at "过期自动失效"
+  }
+
+  %% ================= 课程表 / 授课实例 / 工作任务 / 随手记录（迁移 003） =================
+  teaching_assignments ||--o{ schedule_rules : "周课表规则"
+  semesters ||--o{ schedule_rules : "按学期"
+  schedule_rules ||--o{ schedule_overrides : "特殊日期调整"
+  schedule_rules ||--o{ class_sessions : "物化实例"
+  schedule_overrides ||--o{ class_sessions : "落点实例"
+  classes ||--o{ class_sessions : "授课班级"
+  lessons ||--o{ class_sessions : "引用教案"
+  lesson_versions ||--o{ class_sessions : "版本快照"
+  class_sessions ||--o{ session_materials : "实例材料"
+  teaching_materials ||--o{ session_materials : "被引用"
+  class_sessions ||--o{ work_tasks : "课前准备任务"
+  teachers ||--o{ work_tasks : "工作任务"
+  teachers ||--o{ quick_notes : "随手记录"
+
+  schedule_rules {
+    TEXT id PK
+    TEXT teacher_id FK
+    TEXT teaching_assignment_id FK
+    TEXT semester_id FK
+    INTEGER weekday "1=周一..7=周日"
+    INTEGER period_no
+    TEXT start_time
+    TEXT end_time
+    TEXT room
+    TEXT default_lesson_id FK
+    TEXT default_chapter_id FK
+    TEXT deleted_at
+  }
+  schedule_overrides {
+    TEXT id PK
+    TEXT rule_id FK "NULL=独立调整"
+    TEXT teacher_id FK
+    TEXT semester_id FK
+    TEXT session_date
+    TEXT override_type "reschedule|substitute|cancelled|makeup|room_change|exam|activity"
+    TEXT new_date
+    TEXT substitute_name
+    TEXT room
+    TEXT deleted_at
+  }
+  class_sessions {
+    TEXT id PK
+    TEXT session_date
+    TEXT semester_id FK
+    TEXT teaching_assignment_id FK
+    TEXT class_id FK
+    TEXT subject_id FK
+    TEXT teacher_id FK
+    TEXT rule_id FK
+    TEXT override_id FK
+    INTEGER period_no
+    TEXT start_time
+    TEXT end_time
+    TEXT room
+    TEXT session_kind "regular|makeup|exam|activity"
+    TEXT status "planned|done|cancelled"
+    TEXT lesson_id FK
+    TEXT lesson_version_id FK "教案版本快照"
+    TEXT chapter_id FK
+    TEXT prep_status "todo|doing|done"
+    TEXT actual_progress
+    TEXT unfinished
+    TEXT reflection
+    TEXT next_adjustments
+  }
+  session_materials {
+    TEXT id PK
+    TEXT session_id FK
+    TEXT material_id FK
+  }
+  work_tasks {
+    TEXT id PK
+    TEXT teacher_id FK
+    TEXT category "prep|teaching|classwork|admin_research"
+    TEXT title
+    TEXT source "manual|schedule|admin"
+    TEXT session_id FK
+    TEXT class_id FK
+    TEXT priority "low|normal|high"
+    TEXT status "todo|doing|done"
+    TEXT due_at
+    TEXT deleted_at
+  }
+  quick_notes {
+    TEXT id PK
+    TEXT teacher_id FK
+    TEXT content
+    TEXT filed_kind "work_task|growth_log"
+    TEXT filed_ref_id
+    TEXT deleted_at
+  }

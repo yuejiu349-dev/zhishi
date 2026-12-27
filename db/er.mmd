@@ -1,0 +1,488 @@
+%% 知师 ZHISHI V1.2 核心 ER 图（Mermaid erDiagram）
+%% 渲染：VS Code Mermaid 插件 / mermaid.live / GitHub 预览
+%% 说明：只画关系骨架与关键字段，完整字段见 db/schema.sql
+erDiagram
+  %% ===== 教师与组织 =====
+  schools ||--o{ teachers : "所属"
+  subjects ||--o{ teachers : "主教学科"
+  subjects ||--o{ teacher_assignments : "学科"
+  teachers ||--o{ teacher_assignments : "任教"
+  classes ||--o{ teacher_assignments : "被任教"
+  semesters ||--o{ teacher_assignments : "适用学期"
+  teacher_assignments ||--o| teacher_assignments : "代课替代"
+
+  schools {
+    TEXT id PK
+    TEXT name
+    TEXT region
+  }
+  teachers {
+    TEXT id PK
+    TEXT school_id FK
+    TEXT name
+    TEXT primary_subject_id FK
+    TEXT status
+  }
+  subjects {
+    TEXT id PK
+    TEXT code UK
+    TEXT name
+    TEXT stage
+  }
+  teacher_assignments {
+    TEXT id PK
+    TEXT teacher_id FK
+    TEXT class_id FK
+    TEXT subject_id FK
+    TEXT semester_id FK
+    TEXT role "homeroom|assistant_homeroom|subject_teacher|substitute"
+    TEXT assignment_type "regular|temporary|long_term_substitute"
+    TEXT start_date
+    TEXT end_date
+    TEXT status
+    TEXT replaced_assignment_id FK
+  }
+
+  %% ===== 学年学期与班级 =====
+  academic_years ||--o{ semesters : "含"
+  academic_years ||--o{ classes : "学年归属"
+  semesters ||--o{ course_plans : "计划"
+  classes ||--o{ course_plans : "班级计划"
+
+  academic_years {
+    TEXT id PK
+    TEXT name UK
+    TEXT start_date
+    TEXT end_date
+  }
+  semesters {
+    TEXT id PK
+    TEXT academic_year_id FK
+    TEXT name
+    INTEGER seq
+  }
+  classes {
+    TEXT id PK
+    TEXT academic_year_id FK
+    TEXT name
+    TEXT grade
+    TEXT status
+  }
+
+  %% ===== 学生与历史 =====
+  students ||--o{ student_class_history : "班级历史"
+  classes ||--o{ student_class_history : "历史成员"
+  semesters ||--o{ student_class_history : "学期"
+
+  students {
+    TEXT id PK
+    TEXT student_no
+    TEXT name
+    TEXT gender
+    INTEGER birth_year
+    TEXT guardian_name
+    TEXT guardian_phone
+    TEXT enrolled_status
+  }
+  student_class_history {
+    TEXT id PK
+    TEXT student_id FK
+    TEXT class_id FK
+    TEXT semester_id FK
+    TEXT enrolled_on
+    TEXT left_on
+    TEXT reason
+  }
+
+  %% ===== 教材与教案 =====
+  textbooks ||--o{ chapters : "章节"
+  textbooks ||--o{ lessons : "教材"
+  chapters ||--o{ lessons : "章节"
+  lesson_templates ||--o{ lessons : "模板"
+  lessons ||--o{ lesson_versions : "版本"
+  lesson_versions ||--o| lesson_versions : "父版本"
+  teachers ||--o{ lessons : "作者"
+
+  textbooks {
+    TEXT id PK
+    TEXT subject_id FK
+    TEXT name
+    TEXT edition
+  }
+  chapters {
+    TEXT id PK
+    TEXT textbook_id FK
+    TEXT parent_id FK
+    INTEGER seq
+    TEXT title
+  }
+  lesson_templates {
+    TEXT id PK
+    TEXT name
+    TEXT structure_json
+  }
+  lessons {
+    TEXT id PK
+    TEXT owner_teacher_id FK
+    TEXT title
+    TEXT subject_id FK
+    TEXT textbook_id FK
+    TEXT chapter_id FK
+    TEXT current_version_id
+    TEXT lesson_date
+    TEXT status
+    TEXT visibility
+  }
+  lesson_versions {
+    TEXT id PK
+    TEXT lesson_id FK
+    INTEGER version_no
+    TEXT source "manual|ai_draft|ai_edited"
+    TEXT parent_version_id FK
+    TEXT content_json
+    TEXT ai_request_id
+  }
+
+  %% ===== 公开课 =====
+  teachers ||--o{ open_lessons : "主讲"
+  classes ||--o{ open_lessons : "授课班级"
+  lessons ||--o{ open_lessons : "关联教案"
+  open_lessons ||--o{ open_lesson_materials : "材料"
+  open_lessons ||--o{ open_lesson_observations : "评课"
+  open_lessons ||--o{ open_lesson_reflections : "反思"
+  open_lessons ||--o| case_copies : "改编来源"
+  open_lessons ||--o{ share_grants : "授权分享"
+
+  open_lessons {
+    TEXT id PK
+    TEXT owner_teacher_id FK
+    TEXT title
+    TEXT subject_id FK
+    TEXT class_id FK
+    TEXT lesson_id FK
+    TEXT lesson_date
+    TEXT lesson_type
+    TEXT status
+    TEXT source_case_id FK
+    TEXT source_owner_id FK
+    TEXT relation "original|adapted|reused"
+    TEXT visibility
+  }
+  open_lesson_materials {
+    TEXT id PK
+    TEXT open_lesson_id FK
+    TEXT kind
+    TEXT attachment_id FK
+    TEXT lesson_version_id FK
+  }
+  open_lesson_observations {
+    TEXT id PK
+    TEXT open_lesson_id FK
+    TEXT observer_name
+    TEXT score_json
+    TEXT comments
+  }
+  open_lesson_reflections {
+    TEXT id PK
+    TEXT open_lesson_id FK
+    TEXT stage "pre|post"
+    TEXT content
+    INTEGER version_no
+  }
+  case_copies {
+    TEXT id PK
+    TEXT case_id FK
+    TEXT source_case_id FK
+    TEXT source_owner_id FK
+  }
+
+  %% ===== 行政事务 =====
+  admin_task_types ||--o{ admin_tasks : "类型"
+  admin_task_types ||--o{ admin_task_templates : "模板"
+  admin_tasks ||--o{ admin_task_field_values : "自定义字段值"
+  admin_tasks ||--o{ admin_task_materials : "材料清单"
+  admin_tasks ||--o{ admin_task_events : "事件流"
+
+  admin_task_types {
+    TEXT id PK
+    TEXT name UK
+    TEXT field_schema_json
+    TEXT checklist_template_json
+    TEXT workflow_json
+  }
+  admin_tasks {
+    TEXT id PK
+    TEXT type_id FK
+    TEXT title
+    TEXT due_at
+    TEXT status
+    INTEGER priority
+    TEXT assignee_teacher_id FK
+    TEXT related_class_id FK
+    TEXT archived_at
+  }
+  admin_task_field_values {
+    TEXT task_id FK
+    TEXT field_key
+    TEXT value_json
+  }
+  admin_task_materials {
+    TEXT id PK
+    TEXT task_id FK
+    TEXT name
+    INTEGER required
+    TEXT attachment_id FK
+    TEXT status
+  }
+  admin_task_events {
+    TEXT id PK
+    TEXT task_id FK
+    TEXT kind
+    TEXT at
+  }
+  admin_task_templates {
+    TEXT id PK
+    TEXT type_id FK
+    TEXT attachment_id FK
+    TEXT field_mapping_json
+  }
+
+  %% ===== 成绩 / 作业（P1）=====
+  exams ||--o{ exam_class_scope : "参考班级"
+  classes ||--o{ exam_class_scope : "参加考试"
+  exams ||--o{ exam_scores : "成绩"
+  students ||--o{ exam_scores : "得分"
+  exams ||--o{ exam_questions : "题目"
+  knowledge_points ||--o{ exam_questions : "知识点"
+  classes ||--o{ assignments : "作业"
+  assignments ||--o{ assignment_records : "提交记录"
+  students ||--o{ assignment_records : "提交"
+
+  exams {
+    TEXT id PK
+    TEXT subject_id FK
+    TEXT name
+    TEXT exam_type
+    TEXT exam_date
+    REAL full_score
+  }
+  exam_class_scope {
+    TEXT exam_id FK
+    TEXT class_id FK
+  }
+  exam_scores {
+    TEXT id PK
+    TEXT exam_id FK
+    TEXT student_id FK
+    REAL score
+    TEXT source
+  }
+  exam_questions {
+    TEXT id PK
+    TEXT exam_id FK
+    INTEGER seq
+    TEXT knowledge_point_id FK
+    REAL full_score
+  }
+  knowledge_points {
+    TEXT id PK
+    TEXT subject_id FK
+    TEXT parent_id FK
+    TEXT name
+  }
+  assignments {
+    TEXT id PK
+    TEXT class_id FK
+    TEXT subject_id FK
+    TEXT title
+    TEXT due_on
+  }
+  assignment_records {
+    TEXT id PK
+    TEXT assignment_id FK
+    TEXT student_id FK
+    TEXT state
+  }
+
+  %% ===== 班主任助手（P1）=====
+  students ||--o{ student_observations : "观察"
+  students ||--o{ attendances : "考勤"
+  students ||--o{ contacts : "沟通"
+  classes ||--o{ attendances : "班级考勤"
+  teachers ||--o{ teacher_logs : "工作日志"
+
+  student_observations {
+    TEXT id PK
+    TEXT student_id FK
+    TEXT observed_on
+    TEXT source "fact|teacher_note|student_self|system_calc"
+    TEXT content
+    TEXT observation_context
+  }
+  attendances {
+    TEXT id PK
+    TEXT class_id FK
+    TEXT student_id FK
+    TEXT day
+    TEXT state
+  }
+  contacts {
+    TEXT id PK
+    TEXT student_id FK
+    TEXT channel
+    TEXT summary
+  }
+  teacher_logs {
+    TEXT id PK
+    TEXT teacher_id FK
+    TEXT class_id FK
+    TEXT log_date
+    TEXT kind
+    TEXT content
+  }
+
+  %% ===== 成长引擎 =====
+  teachers ||--o{ usage_events : "行为"
+  usage_events ||--o| profile_evidence : "聚合为证据"
+  teachers ||--o{ profile_items : "画像项"
+  profile_items ||--o{ learning_feedback : "反馈"
+  profile_items ||--o{ adaptation_history : "适应动作"
+  teachers ||--o{ growth_log : "成长日志"
+
+  usage_events {
+    TEXT id PK
+    TEXT occurred_at
+    TEXT teacher_id FK
+    TEXT module
+    TEXT action
+    TEXT session_id
+    INTEGER is_special_period
+  }
+  profile_evidence {
+    TEXT id PK
+    TEXT item_kind
+    TEXT independence_key UK
+    TEXT occurred_on
+    REAL weight
+    INTEGER is_special_period
+  }
+  profile_items {
+    TEXT id PK
+    TEXT teacher_id FK
+    INTEGER layer "1|2|3"
+    TEXT level "teacher_stated|system_observed|system_inferred|teacher_confirmed"
+    TEXT content
+    REAL confidence
+    TEXT evidence_ids_json
+    TEXT status
+  }
+  adaptation_history {
+    TEXT id PK
+    TEXT teacher_id FK
+    TEXT item_id FK
+    TEXT kind
+    TEXT applied_at
+    TEXT reverted_at
+    INTEGER teacher_locked
+  }
+  learning_feedback {
+    TEXT id PK
+    TEXT item_id FK
+    TEXT kind
+  }
+  growth_log {
+    TEXT id PK
+    TEXT teacher_id FK
+    TEXT at
+    TEXT kind
+    TEXT title
+  }
+
+  %% ===== AI =====
+  ai_providers ||--o{ ai_requests : "调用"
+  data_grants ||--o| ai_requests : "授权依据"
+
+  ai_providers {
+    TEXT id PK
+    TEXT name
+    TEXT kind
+    TEXT base_url
+    TEXT default_model
+    TEXT key_ref
+  }
+  data_grants {
+    TEXT id PK
+    TEXT teacher_id FK
+    TEXT purpose
+    TEXT level "L0|L1|L2"
+    TEXT scope_json
+    TEXT expires_at
+    TEXT used_at
+  }
+  ai_requests {
+    TEXT id PK
+    TEXT provider_id FK
+    TEXT model
+    TEXT purpose
+    TEXT grant_id FK
+    TEXT status
+  }
+
+  %% ===== 附件 / 审计 / 备份 / 授权 =====
+  attachments ||--o{ attachment_links : "被引用"
+  teachers ||--o{ share_grants : "授出"
+  teachers ||--o{ audit_log : "操作"
+
+  attachments {
+    TEXT id PK
+    TEXT sha256 UK
+    TEXT file_name
+    TEXT mime
+    INTEGER size_bytes
+    TEXT enc
+  }
+  attachment_links {
+    TEXT id PK
+    TEXT attachment_id FK
+    TEXT link_type
+    TEXT link_id
+  }
+  share_grants {
+    TEXT id PK
+    TEXT grantor_teacher_id FK
+    TEXT grantee_type
+    TEXT grantee_id
+    TEXT resource_type
+    TEXT resource_id
+    TEXT actions
+    TEXT expires_at
+  }
+  audit_log {
+    TEXT id PK
+    TEXT at
+    TEXT action
+    TEXT object_ref_hash
+    TEXT result
+    TEXT retention_until
+  }
+  backups {
+    TEXT id PK
+    TEXT kind
+    TEXT path
+    TEXT schema_version
+    TEXT verified_at
+  }
+  packs {
+    TEXT id PK
+    TEXT name
+    TEXT version
+    TEXT kind
+    TEXT core_compat
+    TEXT status
+  }
+  packs ||--o{ pack_migrations : "迁移"
+  pack_migrations {
+    TEXT pack_id FK
+    INTEGER version
+    TEXT checksum
+  }

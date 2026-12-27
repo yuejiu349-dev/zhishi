@@ -1,0 +1,92 @@
+{
+  "format": "zhishi.case",
+  "format_version": 1,
+  "package_uid": "b3f1c2a4-7d2e-4a91-9c6f-1e8a55d0c9b7",
+  "exported_at": "2026-11-25T09:30:00Z",
+  "exporter": {
+    "app": "ZHISHI Teacher Desktop",
+    "app_version": "1.3.0",
+    "core_api_version": "1.2.1",
+    "platform": "windows"
+  },
+  "case": {
+    "title": "氧气的实验室制取与性质（校级公开课）",
+    "subject": { "code": "CHEM", "name": "化学" },
+    "grade": "初三",
+    "textbook": { "name": "人教版九年级化学", "edition": "2024版" },
+    "chapter": "第二单元 我们周围的空气 / 课题2 氧气",
+    "lesson_date": "2026-10-15",
+    "lesson_type": "school",
+    "duration_minutes": 45,
+    "relation": "original",
+    "summary": "以“给潜水员供氧”为情境，用高锰酸钾制氧气并检验氧气性质。"
+  },
+  "author": {
+    "display_name": "张老师",
+    "school_name": "某中学",
+    "region": "某市",
+    "teacher_ref_hash": "sha256:9f2c…（本机盐值哈希，不可反查）"
+  },
+  "lineage": {
+    "relation": "original",
+    "upstream": null
+  },
+  "license": {
+    "spdx": "LicenseRef-Author-All-Rights-Reserved",
+    "display": "作者保留权利，仅授权接收方校内教研使用",
+    "use_rights": "allow_adapt",
+    "allow_reshare": false,
+    "require_attribution": true,
+    "note": "改编后须注明“改编自张老师《氧气的实验室制取与性质》”"
+  },
+  "contents": {
+    "has_lesson": true,
+    "has_reflection": true,
+    "has_observations": false,
+    "has_media": true,
+    "media_count": 4
+  },
+  "privacy": {
+    "student_pii_included": false,
+    "student_names_redacted": true,
+    "class_name_redacted": true,
+    "faces_blurred_or_excluded": true,
+    "redaction_rules_applied": [
+      "学生姓名 → 学生A/B/C",
+      "班级名 → 某班",
+      "含学生正面肖像的照片已剔除"
+    ],
+    "excluded_items": [
+      { "what": "班级合影 1 张", "reason": "含学生面部，不可分享" },
+      { "what": "课堂提问记录 1 份", "reason": "含学生姓名与个人表现" }
+    ]
+  },
+  "ai": {
+    "contains_ai_generated": true,
+    "note": "教案初稿由 AI 生成，作者已修改；未包含任何 API Key 或请求日志"
+  },
+  "files": [
+    { "path": "lesson/lesson.json", "sha256": "1f0a…", "bytes": 8214, "kind": "lesson" },
+    { "path": "lesson/reflection.md", "sha256": "77be…", "bytes": 1203, "kind": "reflection" },
+    { "path": "media/01_实验装置示意图.png", "sha256": "c9d2…", "bytes": 184320, "kind": "image" },
+    { "path": "media/02_课件.pptx", "sha256": "4ab7…", "bytes": 2458624, "kind": "slide" },
+    { "path": "ATTRIBUTION.md", "sha256": "e11c…", "bytes": 486, "kind": "meta" },
+    { "path": "checksums.json", "sha256": "SELF_EXCLUDED", "bytes": 0, "kind": "meta" }
+  ],
+  "integrity": {
+    "algorithm": "sha256",
+    "checksums_file": "checksums.json",
+    "self_excluded": ["checksums.json"]
+  },
+  "encryption": {
+    "encrypted": false,
+    "scheme": null,
+    "kdf": null,
+    "kdf_params": null
+  },
+  "_notes": [
+    "format_version 变化时必须保证向后兼容读取：新版本读取器要能读 v1。",
+    "加密包（encrypted=true）时，本 manifest 在解密后才可读；包外层只保留 8 字节魔数 + 版本号。",
+    "use_rights 与 allow_reshare 由导出者在导出界面显式选择，不得由软件默认放宽。"
+  ]
+}

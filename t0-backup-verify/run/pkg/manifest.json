@@ -1,0 +1,42 @@
+{
+  "format": "zhishi-migration",
+  "format_version": 1,
+  "schema_version": "1.2.2",
+  "app_version": "0.1.0",
+  "created_at": "2026-11-25T12:15:16Z",
+  "source_install_id": "install-A",
+  "kdf": {
+    "alg": "argon2id",
+    "version": 19,
+    "m_cost": 65536,
+    "t_cost": 3,
+    "p_cost": 4,
+    "salt": "6920af97ead15fbaa718791f4b8da25a"
+  },
+  "wrap": {
+    "alg": "aes-256-gcm",
+    "ciphertext": "0db2a71b906ce22f280195851120d3d9310fd558341e8dab2a4618cc9e83fa50ac32c7b9f0e3ea7fdf1fca6b9a6a2f3052528893be6307168a0c6843"
+  },
+  "db": {
+    "file": "payload/data.db.enc",
+    "sha256": "2c1bd08531159306fcd8bf23e5bc27ed2ec1b4b1197705c541e554d1da8e10e4",
+    "size": 757760,
+    "integrity_check": "ok"
+  },
+  "attachments": [
+    {
+      "id": "a1",
+      "path": "payload/attachments/a1.bin",
+      "plain_sha256": "d86f354a4ef0e83b27f09498233191f53e9db4592aa4801d12f6549aaf4f8b46",
+      "plain_size": 65608,
+      "cipher_sha256": "e0a8e76256cfd2ffd83da1efffd8560073a6737494d7173e5785a605a4d6efb1"
+    }
+  ],
+  "excluded": [
+    "device_master_key(MK)",
+    "dpapi_blobs",
+    "ai_api_keys",
+    "local_auto_backup_copies"
+  ],
+  "checksum_alg": "sha256"
+}

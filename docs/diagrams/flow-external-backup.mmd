@@ -1,0 +1,46 @@
+%% 知师 V1.2.1 · 流程 B：外部迁移备份导出（独立口令，脱离 DPAPI）
+%% 渲染：mermaid.live / VS Code Mermaid
+%% 对应文档：docs/数据备份与跨设备恢复设计.md §4
+%% 关键点：包内数据库用**新生成的随机 DEK** 重新加密，与旧机 DPAPI/MK 完全解耦
+sequenceDiagram
+    autonumber
+    participant U as 教师
+    participant UI as 界面
+    participant S as 备份服务(Rust)
+    participant K as 密钥服务(Rust)
+    participant DB as 主库(SQLCipher)
+    participant F as 外部盘(U盘/移动硬盘/NAS)
+
+    U->>UI: 选择目标位置（可移动盘优先）
+    UI->>S: backup_target_probe(path)
+    S-->>UI: {isRemovable, freeBytes, sameDiskAsData:bool, writable}
+    Note over UI: 若 sameDiskAsData=true → 警告"同一块硬盘上的备份无法应对硬盘损坏"
+
+    U->>UI: 设置恢复口令（≥12 位，两次输入一致）
+    UI->>UI: 强度条 + 明示三条：①口令无法找回 ②丢失即永久无法解密 ③请另存一份在别处
+    U->>UI: 确认
+    UI->>S: backup_export_external(outDir, passphrase)
+
+    S->>S: salt=random(16) || DEK=random(32)
+    S->>S: KEK=Argon2id(passphrase, salt, m=64MiB, t=3, p=1)
+    S->>S: wrapped= AES-256-GCM(KEK, DEK) || nonce
+    S->>K: unwrap_master_key() → 仅用于读源库
+    K-->>S: MK
+
+    S->>DB: PRAGMA wal_checkpoint(TRUNCATE)
+    S->>DB: ATTACH 'staging/exp.db' AS exp KEY DEK
+    S->>DB: SELECT sqlcipher_export('exp')  ← 逐页重加密到 DEK 下
+    S->>DB: DETACH exp
+
+    S->>F: 附件：ATK 解密 → HKDF(DEK,'att') 重加密 → attachments/*.enc
+    S->>F: 教案/课件/公开课材料（同一 DEK 派生密钥）
+    S->>F: config 白名单（appearance/工作台布局/成长设置）
+    Note over S,F: **排除项**：ai_providers.key_ref、install_id、DPAPI 密文、<br/>usage_events 明细中可关联学生身份的字段
+
+    S->>F: manifest.json（明文，可先读）：format=zsbackup/1, schema_version,<br/>created_at, app_version, 文件清单+sha256, wrapped_dek, salt, kdf 参数
+    S->>F: manifest.hmac = HMAC-SHA256(KEK, manifest 规范化字节)
+    S->>F: fsync 全部文件 → 原子 rename 目录 → 目盘 eject 提示
+
+    S->>S: backups 表写入（channel='external', encrypted=1, target 描述, sha256）
+    S-->>UI: {path, sha256, sizeBytes, fileCount}
+    UI->>U: 大字提示：恢复口令 = 唯一钥匙。建议立刻在一台**另一台设备**上试恢复一次

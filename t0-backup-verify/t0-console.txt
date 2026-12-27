@@ -1,0 +1,41 @@
+
+╔══════════════════════════════════════════════════════════════════════════╗
+║  知师 ZHISHI · T0 门禁：跨设备备份与恢复                                  ║
+║  t0-backup-verify v0.1.0                                            ║
+╚══════════════════════════════════════════════════════════════════════════╝
+  运行目录：C:\Users\Administrator\WorkBuddy\2026-11-25-15-18-01\zhishi\t0-backup-verify\run
+  开始时间：2026-11-25T10:42:55Z
+
+------------------------------------------------------------------------------
+PASS T01a   设备 A 生成主密钥 MK（DPAPI 保护）                  Dpapi，耗时 6 ms
+PASS T01b   SQLCipher 建库并执行真实 P0 schema              4.6.1 community / SQLite 3.46.1 / 52 张表 / FK 干净 / 库文件 4096 字节
+PASS T02    播种教师/班级/学生/教案/公开课 + 附件加密落盘               附件明文 65608 字节 → 密文 65636 字节；teachers=2 classes=1 students=3 lessons=1 lesson_versions=1 open_lessons=1 teaching_assignme…
+PASS T03    本机自动备份（无口令，checkpoint + 复制）              757760 字节，students=3 行一致，未要求输入口令
+PASS T03b   本机自动备份不能跨设备（这就是必须双通道的原因）                 另一台设备的密钥打不开本机备份 → 结论成立
+PASS T04a   写入仅存在于 WAL 的记录（不 checkpoint）             app_meta.wal_probe 已写入，page_count=185（未强制落盘）
+PASS T04    用恢复口令导出口令保护的迁移包                          总耗时 4906 ms（Argon2id 200 ms）／库负载 757760 字节／附件 1 个／schema 1.2.2
+PASS T05    导出库确实捕获了 WAL 中未 checkpoint 的数据           wal_probe=only-in-wal，导出库 52 张表（sqlcipher_export 读到了 WAL 内容）
+PASS T06    删除设备 A 全部数据（模拟旧电脑损坏/丢失）                  A 目录（含 device.mk 与 data.db，共 758022 字节）已删除；只剩迁移包
+PASS T07a   设备 B 初始化（全新设备，自己的 MK）                    Dpapi
+PASS T07b   设备 B 上已存在旧数据（用于验证恢复不破坏它）                 B 已有库 757760 字节，含 b_old_marker
+PASS T07c   错误口令恢复必须失败                               按预期拒绝 → 恢复口令错误（或包被篡改）：无法解出包密钥。口令无法找回，请确认是否记错
+PASS T07d   错误口令失败后，B 的原库一个字节都没变                     原库哈希与字节完全一致，未被覆盖
+PASS T08    正确口令恢复到设备 B（原子替换）                        714 ms／52 张表／integrity=ok／附件 1 个
+PASS T08b   恢复是整库替换：B 的旧标记消失，A 的数据到位                 旧标记已清除，A 的 install_id 已就位（符合整库恢复语义）
+PASS T09    恢复后可查询、可继续写入、跨表关系完整                      学生=张三 班级=初三(2)班 教师=王老师 教案=氧气的实验室制法 公开课=氧气的性质（校级公开课）；wal_probe=only-in-wal；写入后 lessons=2 行；integrity=ok
+PASS T10    附件解密后与原文 SHA-256 一致                      172484435c039126… 与源一致（65608 字节）；解密后含姓名=true
+PASS T11    负载被篡改一字节 → 必须拒绝恢复                        已翻转第 378880 字节
+PASS T11b   篡改包被 SHA-256 校验拦截                        按预期拒绝 → 数据库负载 SHA-256 不匹配（文件损坏或被篡改）：期望 e7538ddf3e458337…，实际 a7385bb47972c483…
+PASS T11c   篡改包被拒后 B 的库未受影响                          库文件字节未变
+PASS T12a   故障注入：rekey 后中断                           按预期中止，目标库字节未变，仍可继续使用
+PASS T12b   故障注入：附件就位、提交前中断                          按预期中止，目标库字节未变，仍可继续使用
+PASS T12c   中断之后库仍可正常打开与查询                           students=3，integrity=ok
+PASS T13    库文件内搜不到明文学生姓名与课题                         757760 字节内 5 个敏感串全部未命中；明文 SQLite 文件头=false
+PASS T14    构造高版本包并验证被明确拒绝                           format_version=99
+PASS T14b   高版本包被拒（不会硬着头皮恢复）                         按预期拒绝 → 包版本 99 高于本程序支持的 1，请升级软件后再恢复
+PASS T15    Argon2id 在本机的实际耗时（3 次取中位）                m=64MiB t=3 p=4 → 179 ms（三次 [170, 179, 183]）；单核约 5.6 次猜测/秒
+------------------------------------------------------------------------------
+合计 27 项：通过 27，失败 0
+RESULT=PASS
+
+结果文件：C:\Users\Administrator\WorkBuddy\2026-11-25-15-18-01\zhishi\t0-backup-verify\run\t0-result.json

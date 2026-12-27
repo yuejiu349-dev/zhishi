@@ -1,0 +1,66 @@
+%% 知师 V1.2.1 · 流程 C：新电脑恢复（旧机可能已损坏，不得依赖旧机）
+%% 渲染：mermaid.live / VS Code Mermaid
+%% 对应文档：docs/数据备份与跨设备恢复设计.md §5
+%% 铁律：先备份目标机 → 解到 staging 校验 → 双 rename 原子切换 → 失败反向 rename
+sequenceDiagram
+    autonumber
+    participant U as 教师
+    participant UI as 界面
+    participant S as 恢复服务(Rust)
+    participant K as 本机密钥服务(Rust)
+    participant F as 文件系统
+    participant DB as SQLite/SQLCipher
+
+    Note over U,DB: 前提：新机已装知师，**未创建过数据**或已确认可覆盖
+    U->>UI: 选择 .zsbackup 包 + 输入恢复口令
+    UI->>S: backup_restore_plan(path, passphrase)
+
+    S->>F: 读 manifest.json（明文段）
+    S->>S: 版本门禁：manifest.format 主版本 ≤ 本程序支持上限？<br/>schema_version ≤ 本程序内置最高迁移版本？
+    alt 包格式过新
+        S-->>UI: E_PACK_TOO_NEW（提示升级知师）
+    end
+    S->>S: KEK=Argon2id(passphrase, salt, 同参数)
+    S->>S: 解 wrapped_dek（AEAD 失败 = 口令错，与篡改不可区分）
+    S->>S: 校验 manifest.hmac
+    alt HMAC 不符
+        S-->>UI: E_PASSPHRASE_OR_TAMPERED（不分口径失败，防口令探测）
+    end
+    S-->>UI: {author, createdAt, appVersion, schemaVersion, fileCount, totalBytes,<br/>compatible:true, needPreBackup:true, 目标机已有数据:bool}
+    U->>UI: 阅读来源信息后确认
+
+    UI->>S: backup_restore_run(path, passphrase, planToken)
+
+    rect rgb(255,246,232)
+    Note over S,DB: 第 0 步：保住目标机现有数据（不可跳过）
+    S->>S: 若目标机已有库 → backup_local_run(kind='pre_restore') 并记录 id
+    end
+
+    S->>F: 解包到 data/staging.<uuid>/（同卷，保证 rename 原子）
+    S->>S: 逐文件验 sha256；不符 → E_FILE_CORRUPT，删 staging，原数据未动
+
+    S->>DB: 用 DEK 打开 staging 库
+    S->>DB: PRAGMA integrity_check / foreign_key_check
+    S->>DB: SELECT count(*) 对 manifest 行数摘要
+    S->>DB: SELECT count(*) FROM v_scope_orphans 必须为 0
+    alt 任一校验失败
+        S-->>UI: E_DB_CORRUPT（删 staging，原数据 100% 未动）
+    end
+
+    S->>K: 本机尚无 MK → 生成 MK(32B)，DPAPI(CryptProtectData, entropy=新 install_id) 落盘
+    K-->>S: 本机 DBK / ATK
+    S->>DB: PRAGMA rekey = 本机 DBK（把 DEK 下的库换绑到本机 MK 体系）
+    S->>F: 附件用本机 ATK 重新加密（DEK 不落盘、不回写）
+
+    S->>F: 双 rename：data → data.old.<ts>；data/staging.<uuid> → data
+    S->>DB: 重开库 + 复检（integrity / fk / 计数 / 孤儿）
+    alt 复检失败
+        S->>F: 反向 rename 回滚（data.old.<ts> → data）
+        S-->>UI: 恢复失败，已回到恢复前状态；并给出 pre_restore 备份路径
+    else 成功
+        S->>S: backups / app_meta 记录本次恢复来源与时间
+        S-->>UI: {restored:true, preRestoreBackupPath, schemaVersion}
+        UI->>U: ①AI API Key 需重新填写（凭据按设计不进包）<br/>②旧设备数据未删除，请自行确认是否清除<br/>③data.old.<ts> 保留 7 天后提示清理
+    end
+
+    Note over U,DB: 口令遗失：无任何找回通道。<br/>KEK 由口令单向派生，服务端不存在、也不备份任何可解密材料。<br/>界面与文档均不得出现"可以重置/找回"的表述。

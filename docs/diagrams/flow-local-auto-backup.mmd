@@ -1,0 +1,43 @@
+%% 知师 V1.2.1 · 流程 A：本机自动备份（无口令，DPAPI 保护）
+%% 渲染：mermaid.live / VS Code Mermaid
+%% 对应文档：docs/数据备份与跨设备恢复设计.md §3
+%% 重要边界：本机自动备份**不是**灾难恢复手段。整机损坏/换机时它随盘一起消失。
+sequenceDiagram
+    autonumber
+    participant T as 触发（启动时/每日首次/退出前）
+    participant S as 备份服务(Rust)
+    participant K as 密钥服务(Rust)
+    participant DB as 主库(SQLCipher)
+    participant F as data/backup/
+
+    T->>S: backup_local_run(kind='auto')
+    S->>S: 单实例锁 + 距上次成功 < 24h 则 skip
+    S->>K: unwrap_master_key()
+    Note over K: DPAPI(CryptUnprotectData, entropy=install_id)<br/>→ MK(32B) 内存态，不落盘明文
+    K-->>S: MK
+
+    rect rgb(238,245,255)
+    Note over S,DB: 一致性三件套（顺序不可换）
+    S->>DB: PRAGMA wal_checkpoint(TRUNCATE)
+    S->>DB: BEGIN IMMEDIATE（拿写锁，冻结写入）
+    S->>DB: VACUUM INTO 'staging/auto.db' KEY DBK
+    S->>DB: COMMIT
+    end
+    Note over S,DB: VACUUM INTO 产出的是**已加密**单文件库，<br/>不含 -wal/-shm 残留，天然一致
+
+    S->>S: 计算附件快照集（attachments 表中 mtime 晚于上轮的行）
+    S->>F: 附件增量包 att-YYYYMMDD.pack（ATK=AES-GCM，按 DEK 分块）
+    S->>F: manifest.json（schema_version / 行数摘要 / 各文件 sha256 / 本条备份的 DEK 是否由 MK 派生）
+    S->>F: 写 auto-YYYYMMDD-HHMM.db + manifest → fsync → 原子 rename 落位
+
+    alt 任一环节失败
+        S->>F: 删除半成品 staging（不覆盖既有可用备份）
+        S-->>T: 失败原因（磁盘满 / 库被占用 / DPAPI 解封失败）
+        Note over S: 连续 3 次失败 → 工作台显示红色条幅，不允许静默失败
+    else 成功
+        S->>S: backups 表写入一行（channel='local', encrypted=1, sha256, size）
+        S->>F: 保留策略：最近 7 日各 1 + 最近 4 周各 1 + 最近 3 月各 1，其余删
+        S-->>T: 更新"上次备份时间"
+    end
+
+    Note over T,F: 恢复方式：界面内"从本机备份还原"，无需口令（同一 DPAPI 用户上下文）<br/>换机器/重装系统后此目录不可用 → 必须依赖流程 B 的外部备份
