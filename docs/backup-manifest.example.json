@@ -1,0 +1,61 @@
+{
+  "format": "zhishi.backup",
+  "format_version": 1,
+  "backup_id": "01936f2a-8c41-7c3e-9b2d-1f0a4c6e8a20",
+  "kind": "manual",
+  "created_at": "2026-11-25T08:30:00Z",
+  "app": {
+    "version": "1.2.0",
+    "core_api_version": "1.2.0",
+    "schema_version": 12,
+    "platform": "windows-x86_64",
+    "min_compatible_app": "1.1.0"
+  },
+  "source": {
+    "machine_id_hash": "b41d…9c7e",
+    "os": "Windows 11 23H2",
+    "data_dir": "C:\\Users\\<user>\\AppData\\Local\\ZHISHI"
+  },
+  "encryption": {
+    "payload": "aes-256-gcm",
+    "kdf": "argon2id",
+    "kdf_params": { "m_cost_kib": 65536, "t_cost": 3, "p_cost": 1, "salt_len": 16 },
+    "password_protected": true,
+    "recovery_code_issued": false
+  },
+  "contents": {
+    "database": { "path": "db/zhishi.db.enc", "size_bytes": 41287680, "sha256": "…" },
+    "attachments": {
+      "count": 128,
+      "total_bytes": 184320000,
+      "index": "attachments/index.json",
+      "index_sha256": "…"
+    },
+    "config": { "path": "config/app.json", "sha256": "…", "contains_credentials": false },
+    "manifests": { "packs": "packs/manifest.json" }
+  },
+  "counts": {
+    "teachers": 1,
+    "classes": 3,
+    "students": 118,
+    "lessons": 74,
+    "open_lessons": 5,
+    "admin_tasks": 39,
+    "attachments": 128
+  },
+  "integrity": {
+    "db_integrity_check": "ok",
+    "foreign_key_check": "ok",
+    "attachment_count_match": true,
+    "checked_at": "2026-11-25T08:30:12Z"
+  },
+  "excluded": [
+    "keys/db.key.dpapi（DPAPI 绑机器，无法跨设备解密）",
+    "keys/ai.key.dpapi（同上，恢复后须重新输入 API Key）",
+    "logs/（运行日志不含业务数据，且可能含本机路径）"
+  ],
+  "restore_hints": {
+    "requires_password": true,
+    "notes": "恢复时先校验版本闸门，再解包到 staging 并复核 sha256；切换前自动生成 pre_restore 备份。"
+  }
+}

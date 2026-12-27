@@ -1,0 +1,195 @@
+-- =============================================================
+-- 知师 ZHISHI · P1 / P2 表设计预览（V1.2.1）
+-- 重要：**本文件不是迁移脚本，不得进入初始化执行流程。**
+--       P1 功能开工时，把对应块改写为 002_xxx.sql / 003_xxx.sql 迁移，
+--       并按 §12 版本迁移机制走：迁移前备份 → 事务执行 → 失败回滚。
+-- 为什么单独放：V1.2 把 59 张表一次建齐，等于把 8 张没验证过的业务模型
+--       提前冻进发布版。P0 只建第一版真会写的表（51 张），其余留设计。
+-- =============================================================
+
+-- -------------------------------------------------------------
+-- [P1] 成绩考试（含跨班考试）
+-- 关键决定：
+--   1. 考试不挂在班级上，用 exam_class_scope 多对多 —— 一场年级统考可覆盖多班
+--   2. 成绩只挂 (exam, student)，不存 class_id —— 班次由考试日期经
+--      student_class_history 解析，避免转班后历史成绩被算错班
+--   3. 题目级分析需要 knowledge_points，P1 才建
+-- -------------------------------------------------------------
+-- CREATE TABLE knowledge_points (
+--   id         TEXT PRIMARY KEY,
+--   subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE RESTRICT,
+--   parent_id  TEXT REFERENCES knowledge_points(id) ON DELETE CASCADE,
+--   name       TEXT NOT NULL,
+--   code       TEXT,
+--   created_at TEXT NOT NULL
+-- ) STRICT;
+-- CREATE INDEX idx_kp_subject ON knowledge_points(subject_id);
+--
+-- CREATE TABLE exams (
+--   id               TEXT PRIMARY KEY,
+--   author_teacher_id TEXT NOT NULL REFERENCES teachers(id) ON DELETE RESTRICT,
+--   subject_id       TEXT NOT NULL REFERENCES subjects(id) ON DELETE RESTRICT,
+--   semester_id      TEXT REFERENCES semesters(id) ON DELETE SET NULL,
+--   name             TEXT NOT NULL,
+--   exam_type        TEXT NOT NULL CHECK (exam_type IN ('quiz','monthly','midterm','final','other')),
+--   exam_date        TEXT NOT NULL,
+--   full_score       REAL NOT NULL DEFAULT 100 CHECK (full_score > 0),
+--   scope_type       TEXT NOT NULL DEFAULT 'class' CHECK (scope_type IN ('personal','class','school')),
+--   scope_id         TEXT NOT NULL,
+--   created_by       TEXT NOT NULL REFERENCES teachers(id) ON DELETE RESTRICT,
+--   row_version      INTEGER NOT NULL DEFAULT 1,
+--   created_at       TEXT NOT NULL,
+--   updated_at       TEXT NOT NULL,
+--   deleted_at       TEXT
+-- ) STRICT;
+-- CREATE INDEX idx_exams_subject ON exams(subject_id, exam_date DESC);
+--
+-- CREATE TABLE exam_class_scope (
+--   exam_id  TEXT NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+--   class_id TEXT NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
+--   PRIMARY KEY (exam_id, class_id)
+-- ) STRICT;
+--
+-- CREATE TABLE exam_scores (
+--   id              TEXT PRIMARY KEY,
+--   exam_id         TEXT NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+--   student_id      TEXT NOT NULL REFERENCES students(id) ON DELETE RESTRICT,
+--   score           REAL CHECK (score IS NULL OR score >= 0),
+--   absent          INTEGER NOT NULL DEFAULT 0 CHECK (absent IN (0,1)),
+--   import_batch_id TEXT,
+--   source          TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual','import')),
+--   created_at      TEXT NOT NULL,
+--   updated_at      TEXT NOT NULL,
+--   UNIQUE (exam_id, student_id),
+--   CHECK (absent = 0 OR score IS NULL)
+-- ) STRICT;
+-- CREATE INDEX idx_es_exam ON exam_scores(exam_id);
+-- CREATE INDEX idx_es_student ON exam_scores(student_id);
+--
+-- CREATE TABLE exam_questions (
+--   id                 TEXT PRIMARY KEY,
+--   exam_id            TEXT NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+--   seq                INTEGER NOT NULL,
+--   knowledge_point_id TEXT REFERENCES knowledge_points(id) ON DELETE SET NULL,
+--   full_score         REAL,
+--   score_json         TEXT,
+--   UNIQUE (exam_id, seq)
+-- ) STRICT;
+--
+-- -- Excel 导入批次：一次导入可整体撤销，原始文件留痕
+-- CREATE TABLE import_batches (
+--   id            TEXT PRIMARY KEY,
+--   teacher_id    TEXT NOT NULL REFERENCES teachers(id) ON DELETE RESTRICT,
+--   target_table  TEXT NOT NULL,
+--   file_name     TEXT,
+--   file_sha256   TEXT,
+--   mapping_json  TEXT,
+--   rows_total    INTEGER NOT NULL DEFAULT 0,
+--   rows_ok       INTEGER NOT NULL DEFAULT 0,
+--   rows_warn     INTEGER NOT NULL DEFAULT 0,
+--   status        TEXT NOT NULL CHECK (status IN ('preview','committed','reverted')),
+--   created_at    TEXT NOT NULL,
+--   committed_at  TEXT,
+--   reverted_at   TEXT
+-- ) STRICT;
+
+-- -------------------------------------------------------------
+-- [P1] 作业管理
+-- 提交四态 + 批改 + 订正；不记分数（V1 决定），只记状态
+-- -------------------------------------------------------------
+-- CREATE TABLE assignments (
+--   id                  TEXT PRIMARY KEY,
+--   teacher_id          TEXT NOT NULL REFERENCES teachers(id) ON DELETE RESTRICT,
+--   class_id            TEXT NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
+--   subject_id          TEXT NOT NULL REFERENCES subjects(id) ON DELETE RESTRICT,
+--   teaching_assignment_id TEXT REFERENCES teaching_assignments(id) ON DELETE SET NULL,
+--   title               TEXT NOT NULL,
+--   assigned_on         TEXT NOT NULL,
+--   due_on              TEXT,
+--   created_at          TEXT NOT NULL,
+--   updated_at          TEXT NOT NULL,
+--   deleted_at          TEXT
+-- ) STRICT;
+--
+-- CREATE TABLE assignment_records (
+--   id            TEXT PRIMARY KEY,
+--   assignment_id TEXT NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+--   student_id    TEXT NOT NULL REFERENCES students(id) ON DELETE RESTRICT,
+--   state         TEXT NOT NULL DEFAULT 'unmarked'
+--                 CHECK (state IN ('unmarked','submitted','late','missing','exempt')),
+--   corrected     INTEGER NOT NULL DEFAULT 0 CHECK (corrected IN (0,1)),
+--   corrected_at  TEXT,
+--   note          TEXT,
+--   updated_at    TEXT NOT NULL,
+--   UNIQUE (assignment_id, student_id)
+-- ) STRICT;
+
+-- -------------------------------------------------------------
+-- [P1] 班主任助手：日志 / 考勤 / 谈话 / 家校沟通
+-- 学生观察表在 P0 已有 students_observations 的等价结构？
+-- —— 没有。P0 不含观察表，避免第一版就落"学生画像"数据。
+-- -------------------------------------------------------------
+-- CREATE TABLE teacher_logs (
+--   id          TEXT PRIMARY KEY,
+--   teacher_id  TEXT NOT NULL REFERENCES teachers(id) ON DELETE RESTRICT,
+--   class_id    TEXT REFERENCES classes(id) ON DELETE SET NULL,
+--   log_date    TEXT NOT NULL,
+--   kind        TEXT NOT NULL CHECK (kind IN ('class_daily','talk','home_school','affair','other')),
+--   title       TEXT,
+--   content     TEXT NOT NULL,
+--   follow_up   TEXT,
+--   scope_type  TEXT NOT NULL DEFAULT 'personal' CHECK (scope_type IN ('personal','class','school')),
+--   scope_id    TEXT NOT NULL,
+--   created_by  TEXT NOT NULL REFERENCES teachers(id) ON DELETE RESTRICT,
+--   created_at  TEXT NOT NULL,
+--   updated_at  TEXT NOT NULL,
+--   deleted_at  TEXT
+-- ) STRICT;
+--
+-- CREATE TABLE student_observations (
+--   id                  TEXT PRIMARY KEY,
+--   student_id          TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+--   observed_on         TEXT NOT NULL,
+--   source              TEXT NOT NULL CHECK (source IN ('fact','teacher_note','student_self','system_calc')),
+--   category            TEXT,
+--   content             TEXT NOT NULL,
+--   observation_context TEXT,
+--   observer_teacher_id TEXT REFERENCES teachers(id) ON DELETE SET NULL,
+--   created_at          TEXT NOT NULL,
+--   updated_at          TEXT NOT NULL,
+--   deleted_at          TEXT
+-- ) STRICT;
+--
+-- CREATE TABLE attendances (
+--   id         TEXT PRIMARY KEY,
+--   class_id   TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+--   student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+--   day        TEXT NOT NULL,
+--   state      TEXT NOT NULL CHECK (state IN ('present','late','leave','absent')),
+--   note       TEXT,
+--   UNIQUE (student_id, day)
+-- ) STRICT;
+--
+-- CREATE TABLE contacts (
+--   id           TEXT PRIMARY KEY,
+--   student_id   TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+--   teacher_id   TEXT NOT NULL REFERENCES teachers(id) ON DELETE RESTRICT,
+--   contact_date TEXT NOT NULL,
+--   channel      TEXT NOT NULL CHECK (channel IN ('phone','wechat','sms','meeting','other')),
+--   with_whom    TEXT,
+--   summary      TEXT NOT NULL,
+--   created_at   TEXT NOT NULL
+-- ) STRICT;
+
+-- -------------------------------------------------------------
+-- [P2] 概念预留 —— 只写关系意图，不写 DDL
+-- 进 P2 的门槛：P1 上线后出现真实需求，且能通过新增迁移完成，不改 P0 表。
+-- -------------------------------------------------------------
+-- org_units            学校内部组织（教研组 / 年级组 / 科室），树形 + 负责人
+-- teacher_group_members 教研组成员与角色
+-- group_shares         以组为单位的资源授权（share_grants.grantee_type='group' 的落地表）
+-- sync_sessions        局域网 / 联网共享的会话与配对（第一版明确不做）
+-- workflow_definitions 声明式工作流（admin_task_types.workflow_json 的规范化版本）
+-- pack_permissions     扩展包按能力申请的细粒度授权清单
+-- market_listings      资源市场条目（只在决定做市场时建）
+-- case_fork_chain      大规模课例改编谱系（当前 case_lineage 单级足够）

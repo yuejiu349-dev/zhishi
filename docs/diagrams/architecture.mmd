@@ -1,0 +1,68 @@
+%% 知师 ZHISHI V1.2 整体技术架构图（Mermaid flowchart）
+%% 渲染：mermaid.live / VS Code Mermaid Preview
+flowchart TB
+    subgraph Client["渲染层 · WebView2（无数据权限）"]
+        direction TB
+        PAGES["页面模块<br/>工作台 / 班级学生 / 教学 / 公开课 / 行政 / 知师 / 设置"]
+        CLIENT["core/api.ts<br/>类型化命令客户端 · 统一 envelope"]
+        PAGES --> CLIENT
+    end
+
+    CLIENT -->|"Tauri IPC（JSON, 仅命令）"| CMD
+
+    subgraph Core["主进程 · Rust（唯一数据所有者）"]
+        direction TB
+        CMD["commands/*<br/>反序列化 · 权限校验 · DTO"]
+        SVC["services/*<br/>业务规则 · 事务边界 · 撤销快照"]
+        REPO["repo/*<br/>唯一允许写 SQL 的层"]
+        DOM["domain/*<br/>纯类型 · 错误码 · 枚举"]
+
+        subgraph Engines["横向能力"]
+            GROWTH["growth<br/>埋点→证据→画像→适应"]
+            AIGW["ai_gateway<br/>DataGrant · 脱敏 · 流式"]
+            PACK["pack_service<br/>验签 · 命名空间 · 能力校验"]
+            BACKUP["backup / restore<br/>打包 · 校验 · 原子切换"]
+            AUDIT["audit<br/>去标识审计"]
+        end
+
+        CMD --> SVC
+        SVC --> REPO
+        SVC --> GROWTH
+        SVC --> AIGW
+        SVC --> PACK
+        SVC --> BACKUP
+        SVC --> AUDIT
+        REPO --> DOM
+        SVC --> DOM
+    end
+
+    subgraph Storage["本地数据中心 %LOCALAPPDATA%\\ZHISHI"]
+        direction LR
+        DB[("zhishi.db<br/>SQLite + SQLCipher")]
+        ATT["attachments/*.zsa<br/>AES-256-GCM"]
+        KEY["keys/*.dpapi<br/>DPAPI 包裹主密钥"]
+        CFG["config/*.json<br/>无凭据配置"]
+        LOG["logs/app.log<br/>脱敏轮转"]
+        STG["staging/<br/>恢复暂存"]
+    end
+
+    REPO --> DB
+    SVC --> ATT
+    SVC --> KEY
+    SVC --> CFG
+    SVC --> LOG
+    BACKUP --> STG
+
+    subgraph External["外部（全部可关闭）"]
+        DS["DeepSeek API<br/>https://api.deepseek.com"]
+        TGT["备份目标<br/>U盘 / NAS(UNC) / 用户目录"]
+        PACKFILE[".zspack 离线包"]
+    end
+
+    AIGW -->|"HTTPS · 教师逐次授权"| DS
+    BACKUP --> TGT
+    PACK --> PACKFILE
+
+    DB -.->|"WAL"| DB
+    SVC -.->|"禁止直连"| DB
+    PAGES -.->|"禁止 SQL / 禁止文件系统直通"| DB

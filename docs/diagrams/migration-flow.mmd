@@ -1,0 +1,33 @@
+%% 知师 ZHISHI V1.2 迁移 / 恢复流程（含失败回滚）
+%% 场景 A：旧机能启动 → 导出迁移包；场景 B：旧机损坏 → 用外部备份
+flowchart TD
+    START([开始迁移]) --> Q{旧电脑能否启动}
+    Q -- 能 --> EXP["导出迁移包<br/>manifest + 加密库 + 加密附件 + 配置"]
+    Q -- 不能 --> BAK["取最近外部备份<br/>U盘 / NAS / 异地"]
+    EXP --> INST["新机安装知师（同版本或更新）"]
+    BAK --> INST
+
+    INST --> GATE{"版本闸门<br/>backup.schema_version ≤ current?"}
+    GATE -- 否 --> ABORT1["拒绝恢复<br/>提示：先用新版恢复器或升级旧机后重新备份"]
+    GATE -- 是 --> UNPACK["解包到 staging\\"]
+    UNPACK --> HASH{"逐文件 sha256 校验"}
+    HASH -- 失败 --> ABORT2["拒绝恢复<br/>保留 staging 供诊断"]
+    HASH -- 通过 --> INTEG{"PRAGMA integrity_check<br/>+ 附件数量比对"}
+    INTEG -- 失败 --> ABORT2
+    INTEG -- 通过 --> PRE["自动生成 pre_restore 备份<br/>当前库原样保存"]
+    PRE --> SWAP["原子切换<br/>旧目录改名 .old-&lt;时间戳&gt;，新目录就位"]
+    SWAP --> MIG["启动迁移到当前 schema"]
+    MIG -- 失败 --> RB["回滚：删除新目录，.old 改回原名"]
+    RB --> ABORT3["报告失败原因，原数据完好"]
+    MIG -- 成功 --> VERIFY["校验：表行数、抽样内容、附件可读"]
+    VERIFY -- 不符 --> RB
+    VERIFY -- 通过 --> KEY["提示重新输入 AI API Key<br/>（DPAPI 凭据不随包迁移）"]
+    KEY --> KEEP["保留 .old 目录 7 天后清理"]
+    KEEP --> DONE([迁移完成])
+
+    subgraph RULES["不可违反的规则"]
+        R1["恢复永不删除备份源"]
+        R2["切换用目录改名，不覆盖写"]
+        R3["任何失败必须能回到恢复前状态"]
+        R4["迁移包内不含设备绑定凭据"]
+    end

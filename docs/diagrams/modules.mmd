@@ -1,0 +1,64 @@
+%% 知师 ZHISHI V1.2 模块边界与依赖关系
+%% 规则：依赖单向 commands→services→repo→domain；modules 只能调 services
+flowchart LR
+    subgraph FE["前端 modules/*"]
+        W["workbench"]
+        CL["classes"]
+        TE["teaching"]
+        OL["openlesson"]
+        AD["admin"]
+        ZS["zhishi(画像/日志)"]
+        ST["settings"]
+    end
+
+    API["core/api.ts"]
+    W --> API
+    CL --> API
+    TE --> API
+    OL --> API
+    AD --> API
+    ZS --> API
+    ST --> API
+
+    API --> C1["commands/class"]
+    API --> C2["commands/lesson"]
+    API --> C3["commands/openlesson"]
+    API --> C4["commands/admin"]
+    API --> C5["commands/growth"]
+    API --> C6["commands/ai"]
+    API --> C7["commands/backup"]
+    API --> C8["commands/pack"]
+
+    C1 --> S1["service/class_service"]
+    C2 --> S2["service/lesson_service"]
+    C3 --> S3["service/openlesson_service"]
+    C4 --> S4["service/admin_service"]
+    C5 --> S5["service/growth_service"]
+    C6 --> S6["service/ai_gateway"]
+    C7 --> S7["service/backup_service"]
+    C8 --> S8["service/pack_service"]
+
+    S1 --> R1["repo/classes · students · assignments"]
+    S2 --> R2["repo/lessons · materials"]
+    S3 --> R3["repo/open_lessons"]
+    S4 --> R4["repo/admin_tasks"]
+    S5 --> R5["repo/growth"]
+    S6 --> R6["repo/ai"]
+    S7 --> R7["repo/backups"]
+    S8 --> R8["repo/packs"]
+
+    R1 --> D["domain"]
+    R2 --> D
+    R3 --> D
+    R4 --> D
+    R5 --> D
+    R6 --> D
+    R7 --> D
+    R8 --> D
+
+    subgraph Forbidden["禁止关系（CI 检查）"]
+        F1["modules → repo ✗"]
+        F2["growth → students ✗"]
+        F3["pack → 任意 SQL ✗"]
+        F4["UI → 文件系统/SQL ✗"]
+    end
