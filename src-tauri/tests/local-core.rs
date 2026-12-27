@@ -56,7 +56,7 @@ impl Fixture {
             repository.clone(),
             keystore.clone(),
             paths.clone(),
-            2,
+            3,
             "0.1.0-test",
         );
         Self {

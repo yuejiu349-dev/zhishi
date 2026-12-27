@@ -38,37 +38,10 @@ struct UndoStudentSnapshot {
     expected_row_version: i64,
 }
 
-pub fn ensure_class_scope(
+/// 学生数据校验（不是权限校验）：单教师本地工作站里，本机的学生档案当前教师都可以维护，
+/// 只要求这条档案真实存在且没有被删除。
+fn ensure_student_exists(
     connection: &Connection,
-    teacher_id: &str,
-    class_id: &str,
-    semester_id: Option<&str>,
-) -> DbResult<()> {
-    let allowed: bool = connection.query_row(
-        "SELECT EXISTS(
-            SELECT 1 FROM teaching_assignments
-             WHERE teacher_id=?1 AND class_id=?2 AND voided_at IS NULL AND status<>'ended'
-               AND (?3 IS NULL OR semester_id=?3)
-        ) OR EXISTS(
-            SELECT 1 FROM class_management_roles
-             WHERE teacher_id=?1 AND class_id=?2 AND voided_at IS NULL AND status<>'ended'
-               AND (?3 IS NULL OR semester_id=?3)
-        )",
-        params![teacher_id, class_id, semester_id],
-        |row| row.get(0),
-    )?;
-    if allowed {
-        Ok(())
-    } else {
-        Err(DbError::ScopeDenied(
-            "当前教师没有该班级在所选学期的任教或管理关系".into(),
-        ))
-    }
-}
-
-fn ensure_student_scope(
-    connection: &Connection,
-    teacher_id: &str,
     student_id: &str,
 ) -> DbResult<()> {
     let exists: bool = connection.query_row(
@@ -79,26 +52,7 @@ fn ensure_student_scope(
     if !exists {
         return Err(DbError::NotFound("学生不存在或已删除".into()));
     }
-    let allowed: bool = connection.query_row(
-        "SELECT EXISTS(
-            SELECT 1 FROM v_student_scope vs
-            JOIN teaching_assignments ta ON ta.class_id=vs.class_id
-             WHERE vs.student_id=?1 AND ta.teacher_id=?2 AND ta.voided_at IS NULL AND ta.status<>'ended'
-        ) OR EXISTS(
-            SELECT 1 FROM v_student_scope vs
-            JOIN class_management_roles cmr ON cmr.class_id=vs.class_id
-             WHERE vs.student_id=?1 AND cmr.teacher_id=?2 AND cmr.voided_at IS NULL AND cmr.status<>'ended'
-        )",
-        params![student_id, teacher_id],
-        |row| row.get(0),
-    )?;
-    if allowed {
-        Ok(())
-    } else {
-        Err(DbError::ScopeDenied(
-            "当前教师与这名学生的任何班级都没有有效关系".into(),
-        ))
-    }
+    Ok(())
 }
 
 fn validate_class_semester(
@@ -129,7 +83,6 @@ pub fn preview_import(
     semester_id: &str,
     raw_text: &str,
 ) -> DbResult<StudentImportPreviewDto> {
-    ensure_class_scope(connection, teacher_id, class_id, Some(semester_id))?;
     validate_class_semester(connection, class_id, semester_id)?;
     let (rows, mut invalid) = parse_import(raw_text)?;
     let mut parsed = Vec::new();
@@ -199,12 +152,6 @@ pub fn commit_import(
     request: &StudentImportCommitRequest,
     now: &str,
 ) -> DbResult<StudentImportResultDto> {
-    ensure_class_scope(
-        tx,
-        teacher_id,
-        &request.class_id,
-        Some(&request.semester_id),
-    )?;
     let (enrolled_on, _) = validate_class_semester(tx, &request.class_id, &request.semester_id)?;
     if let Some(existing) = import_marker(tx, &request.op_id)? {
         if existing.1.is_some() {
@@ -233,8 +180,9 @@ pub fn commit_import(
                 tx.query_row(
                     "SELECT s.id,(SELECT h.class_id FROM student_class_history h
                    WHERE h.student_id=s.id AND h.left_on IS NULL)
-                   FROM students s WHERE s.student_no=?1 AND s.deleted_at IS NULL",
-                    params![student_no],
+                   FROM students s WHERE s.student_no=?1 AND s.deleted_at IS NULL
+                     AND s.owner_teacher_id=?2",
+                    params![student_no, teacher_id],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?
@@ -260,7 +208,7 @@ pub fn commit_import(
             result.updated += 1;
         } else {
             let student_id = random_id("student");
-            insert_student(tx, &student_id, row, now)?;
+            insert_student(tx, teacher_id, &student_id, row, now)?;
             let history_id = random_id("student-history");
             tx.execute(
                 "INSERT INTO student_class_history
@@ -422,14 +370,16 @@ fn save_undo_snapshot(
 
 fn insert_student(
     tx: &Transaction<'_>,
+    owner_teacher_id: &str,
     id: &str,
     row: &StudentImportRow,
     now: &str,
 ) -> DbResult<()> {
     tx.execute(
         "INSERT INTO students (id,student_no,name,gender,birth_year,guardian_name,guardian_phone,
-            guardian_relation,enrolled_status,note,row_version,created_at,updated_at,deleted_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'active',?9,1,?10,?10,NULL)",
+            guardian_relation,enrolled_status,note,row_version,created_at,updated_at,deleted_at,
+            owner_teacher_id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'active',?9,1,?10,?10,NULL,?11)",
         params![
             id,
             row.student_no,
@@ -440,7 +390,8 @@ fn insert_student(
             row.guardian_phone,
             row.guardian_relation,
             row.note,
-            now
+            now,
+            owner_teacher_id
         ],
     )?;
     Ok(())
@@ -493,6 +444,7 @@ fn student_snapshot(connection: &Connection, id: &str) -> DbResult<StudentSnapsh
     )?)
 }
 
+/// 学生列表：只显示当前教师工作空间内的学生（owner_teacher_id）。班级、学期、关键字只用于筛选。
 pub fn list_students(
     connection: &Connection,
     teacher_id: &str,
@@ -500,22 +452,16 @@ pub fn list_students(
     semester_id: Option<&str>,
     keyword: Option<&str>,
 ) -> DbResult<Vec<StudentDto>> {
-    if let Some(class_id) = class_id {
-        ensure_class_scope(connection, teacher_id, class_id, semester_id)?;
-    }
     let pattern = keyword.map(|value| format!("%{value}%"));
     let sql = format!(
         "{STUDENT_SELECT}
          WHERE s.deleted_at IS NULL
+           AND s.owner_teacher_id=?4
            AND (?1 IS NULL OR EXISTS(SELECT 1 FROM student_class_history hf
                 WHERE hf.student_id=s.id AND hf.class_id=?1 AND (?2 IS NULL OR hf.semester_id=?2)))
            AND (?2 IS NULL OR ?1 IS NOT NULL OR EXISTS(SELECT 1 FROM student_class_history hs
                 WHERE hs.student_id=s.id AND hs.semester_id=?2))
            AND (?3 IS NULL OR s.name LIKE ?3 OR s.student_no LIKE ?3)
-           AND (EXISTS(SELECT 1 FROM v_student_scope vs JOIN teaching_assignments ta ON ta.class_id=vs.class_id
-                WHERE vs.student_id=s.id AND ta.teacher_id=?4 AND ta.voided_at IS NULL AND ta.status<>'ended')
-            OR EXISTS(SELECT 1 FROM v_student_scope vs JOIN class_management_roles cmr ON cmr.class_id=vs.class_id
-                WHERE vs.student_id=s.id AND cmr.teacher_id=?4 AND cmr.voided_at IS NULL AND cmr.status<>'ended'))
          ORDER BY s.name,s.student_no,s.id"
     );
     let mut statement = connection.prepare(&sql)?;
@@ -531,13 +477,17 @@ pub fn list_students(
     Ok(students)
 }
 
+/// 单个学生必须属于当前教师，否则按不存在处理（不泄露其他档案是否有该 id）。
 pub fn get_student(connection: &Connection, teacher_id: &str, id: &str) -> DbResult<StudentDto> {
-    ensure_student_scope(connection, teacher_id, id)?;
-    let mut student = connection.query_row(
-        &format!("{STUDENT_SELECT} WHERE s.id=?1 AND s.deleted_at IS NULL"),
-        params![id],
-        student_dto,
-    )?;
+    ensure_student_exists(connection, id)?;
+    let mut student = connection
+        .query_row(
+            &format!("{STUDENT_SELECT} WHERE s.id=?1 AND s.deleted_at IS NULL AND s.owner_teacher_id=?2"),
+            params![id, teacher_id],
+            student_dto,
+        )
+        .optional()?
+        .ok_or_else(|| DbError::NotFound(format!("student {id}")))?;
     student.history = list_history_for_student(connection, id)?;
     Ok(student)
 }
@@ -548,7 +498,7 @@ pub fn update_student(
     request: &StudentUpdateRequest,
     now: &str,
 ) -> DbResult<StudentDto> {
-    ensure_student_scope(tx, teacher_id, &request.id)?;
+    ensure_student_exists(tx, &request.id)?;
     if let Some(gender) = request.gender.as_deref() {
         validate_gender(gender).map_err(DbError::InvalidInput)?;
     }
@@ -585,8 +535,7 @@ pub fn move_student(
     reason: &str,
     now: &str,
 ) -> DbResult<StudentMoveDto> {
-    ensure_student_scope(tx, teacher_id, student_id)?;
-    ensure_class_scope(tx, teacher_id, to_class_id, Some(semester_id))?;
+    ensure_student_exists(tx, student_id)?;
     let (semester_start, semester_end) = validate_class_semester(tx, to_class_id, semester_id)?;
     let current = tx
         .query_row(
@@ -637,7 +586,6 @@ pub fn graduate_students(
     semester_id: &str,
     now: &str,
 ) -> DbResult<usize> {
-    ensure_class_scope(tx, teacher_id, class_id, Some(semester_id))?;
     let (_, semester_end) = validate_class_semester(tx, class_id, semester_id)?;
     let mut statement = tx.prepare(
         "SELECT id,student_id FROM student_class_history

@@ -49,6 +49,59 @@ fn sqlcipher_open_rejects_wrong_key_and_does_not_write_plaintext() {
 }
 
 #[test]
+fn concurrent_commands_wait_for_the_connection_lock() {
+    let path = TempDbPath::new("lock-wait");
+    let db = std::sync::Arc::new(Db::open_with_backup(path.path(), KEY, |_| Ok(())).expect("打开"));
+    let barrier = std::sync::Barrier::new(8);
+    let failures = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for index in 0..8 {
+            let db = db.clone();
+            let barrier = &barrier;
+            let failures = &failures;
+            scope.spawn(move || {
+                barrier.wait();
+                for round in 0..150 {
+                    let result = if index % 2 == 0 {
+                        db.read(|connection| Ok(schema_version(connection)?))
+                            .map(|_| ())
+                    } else {
+                        let id = format!("lock-wait-{index}-{round}");
+                        db.write(|tx| {
+                            tx.execute(
+                                "INSERT INTO teachers
+                                   (id,name,staff_no,title,primary_subject_id,status,note,created_at,updated_at,deleted_at)
+                                 VALUES (?1,'并发写入',NULL,NULL,NULL,'active',NULL,?2,?2,NULL)",
+                                params![id, T0],
+                            )?;
+                            Ok(())
+                        })
+                    };
+                    if let Err(error) = result {
+                        failures.lock().expect("failures").push(error.to_string());
+                    }
+                }
+            });
+        }
+    });
+    assert!(
+        failures.lock().expect("failures").is_empty(),
+        "并发命令应排队等锁，不应报错：{:?}",
+        failures.lock().expect("failures")
+    );
+    let teachers: i64 = db
+        .read(|connection| {
+            Ok(connection.query_row(
+                "SELECT count(*) FROM teachers WHERE name = '并发写入'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("count");
+    assert_eq!(teachers, 4 * 150, "每次写入都应成功落库");
+}
+
+#[test]
 fn fresh_001_records_integrated_002_without_replaying_it() {
     let path = TempDbPath::new("fresh");
     let mut connection = open_connection(path.path(), KEY).unwrap();
@@ -64,7 +117,7 @@ fn fresh_001_records_integrated_002_without_replaying_it() {
             &connection,
             "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
         ),
-        58
+        56
     );
     assert_eq!(
         scalar(
@@ -76,7 +129,7 @@ fn fresh_001_records_integrated_002_without_replaying_it() {
     assert_eq!(
         scalar(
             &connection,
-            "SELECT length(checksum) FROM schema_migrations WHERE version=2"
+            "SELECT length(checksum) FROM schema_migrations WHERE version=3"
         ),
         64
     );
@@ -105,7 +158,7 @@ fn legacy_001_upgrades_through_real_002_and_preserves_rows() {
         backups.set(backups.get() + 1);
         Ok(())
     })
-    .expect("001 -> 002 升级");
+    .expect("001 -> 002 -> 003 升级");
 
     assert_eq!(backups.get(), 1);
     assert_eq!(schema_version(&connection).unwrap(), 3);

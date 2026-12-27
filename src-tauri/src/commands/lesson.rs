@@ -1,7 +1,8 @@
 use crate::commands::error::{run_command, CommandResult};
 use crate::commands::state::CoreState;
 use crate::services::contracts::{
-    LessonCreateRequest, LessonDto, LessonListRequest, LessonSaveVersionRequest,
+    LessonCreateRequest, LessonDeleteDto, LessonDeleteRequest, LessonDto, LessonListRequest,
+    LessonSaveVersionRequest,
     LessonSetCurrentVersionRequest, LessonTemplateDto, LessonVersionDto, LessonVersionGetRequest,
     LessonVersionListRequest, LessonVersionSavedDto,
 };
@@ -88,6 +89,20 @@ pub async fn lesson_set_current_version(
     run_command(move || {
         policy.ensure(Action::BusinessWrite)?;
         service.set_current_version(request)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn lesson_delete(
+    state: State<'_, CoreState>,
+    request: LessonDeleteRequest,
+) -> CommandResult<LessonDeleteDto> {
+    let service = state.lessons.clone();
+    let policy = state.policy.clone();
+    run_command(move || {
+        policy.ensure(Action::BusinessWrite)?;
+        service.delete(request)
     })
     .await
 }

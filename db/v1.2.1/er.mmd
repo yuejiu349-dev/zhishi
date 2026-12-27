@@ -1,4 +1,4 @@
-%% 知师 ZHISHI · V1.2.1 完整 ER（P0 51 张表）
+%% 知师 ZHISHI · V1.2.1 完整 ER（P0 52 表 + V003 4 表 = 56 张表）
 %% 渲染：VS Code Mermaid 插件 / mermaid.live
 %% 约定：
 %%   1. 只画 P0 实体；P1/P2 见 db/v1.2.1/preview_p1_p2.sql，刻意不进本图，避免"设计即事实"
@@ -159,6 +159,7 @@ erDiagram
     TEXT name
     TEXT edition
     TEXT grade
+    INTEGER is_archived "V003：停用≠删除"
   }
   chapters {
     TEXT id PK
@@ -190,6 +191,7 @@ erDiagram
     TEXT current_version_id
     TEXT status
     TEXT visibility
+    INTEGER is_template "V003：复用母案标记"
     INTEGER row_version
     TEXT deleted_at
   }
@@ -247,6 +249,7 @@ erDiagram
     TEXT status "todo|doing|blocked|done|cancelled"
     INTEGER priority
     TEXT related_class_id FK
+    TEXT source_ref "V003：来源课程/工作流引用"
     TEXT archived_at "非空=只读"
     TEXT archive_batch_id
     INTEGER row_version
@@ -544,6 +547,80 @@ erDiagram
     TEXT type
   }
 
+  %% ================= 课程表 / 工作流（V003） =================
+  semesters ||--o{ schedule_occurrences : "学期"
+  classes |o--o{ schedule_occurrences : "班级"
+  subjects |o--o{ schedule_occurrences : "学科"
+  teachers |o--o{ schedule_occurrences : "授课"
+  lessons |o--o{ schedule_occurrences : "关联教案"
+  schedule_occurrences ||--o{ schedule_adjustments : "调课登记"
+  schedule_occurrences ||--o{ lesson_workflows : "课前/课中/课后"
+  lessons |o--o{ lesson_workflows : "工作流备课"
+  admin_tasks |o--o{ lesson_workflows : "任务来源"
+  teachers ||--o{ quick_notes : "随手记"
+  classes |o--o{ quick_notes : "关联班级"
+  students |o--o{ quick_notes : "关联学生"
+  lessons |o--o{ quick_notes : "关联教案"
+  schedule_occurrences |o--o{ quick_notes : "关联课节"
+  admin_tasks |o--o{ quick_notes : "关联任务"
+
+  schedule_occurrences {
+    TEXT id PK
+    TEXT semester_id FK
+    TEXT class_id FK
+    TEXT subject_id FK
+    TEXT teacher_id FK
+    TEXT lesson_id FK
+    TEXT occurrence_date "YYYY-MM-DD"
+    INTEGER slot "1-12"
+    TEXT start_time "可选"
+    TEXT end_time
+    TEXT room
+    INTEGER is_recurring
+    INTEGER weekday "1-7"
+    TEXT status "scheduled|ready|ongoing|done|cancelled"
+    TEXT notes
+    INTEGER row_version
+    TEXT deleted_at
+  }
+  schedule_adjustments {
+    TEXT id PK
+    TEXT occurrence_id FK
+    TEXT adjustment_kind "reschedule|substitute|cancel|makeup|room_change"
+    TEXT target_date
+    INTEGER target_slot
+    TEXT substitute_teacher_id FK
+    TEXT new_room
+    TEXT reason ">=2字"
+    TEXT applied_at
+    TEXT applied_by FK
+    TEXT reverted_at
+  }
+  quick_notes {
+    TEXT id PK
+    TEXT teacher_id FK
+    TEXT content
+    TEXT category "inbox|class_observation|student_note|idea|todo|teaching"
+    TEXT occurred_at
+    TEXT class_id FK
+    TEXT student_id FK
+    TEXT lesson_id FK
+    TEXT occurrence_id FK
+    TEXT task_id FK
+    INTEGER row_version
+    TEXT deleted_at
+  }
+  lesson_workflows {
+    TEXT id PK
+    TEXT occurrence_id FK
+    TEXT lesson_id FK
+    TEXT stage "pre|during|post"
+    INTEGER workflow_version
+    TEXT content_json
+    TEXT captured_at
+    TEXT captured_by FK
+  }
+
   %% ================= 系统 =================
   app_meta {
     TEXT key PK
@@ -563,97 +640,4 @@ erDiagram
     TEXT requested_by
     TEXT opened_at
     TEXT expires_at "过期自动失效"
-  }
-
-  %% ================= 课程表 / 授课实例 / 工作任务 / 随手记录（迁移 003） =================
-  teaching_assignments ||--o{ schedule_rules : "周课表规则"
-  semesters ||--o{ schedule_rules : "按学期"
-  schedule_rules ||--o{ schedule_overrides : "特殊日期调整"
-  schedule_rules ||--o{ class_sessions : "物化实例"
-  schedule_overrides ||--o{ class_sessions : "落点实例"
-  classes ||--o{ class_sessions : "授课班级"
-  lessons ||--o{ class_sessions : "引用教案"
-  lesson_versions ||--o{ class_sessions : "版本快照"
-  class_sessions ||--o{ session_materials : "实例材料"
-  teaching_materials ||--o{ session_materials : "被引用"
-  class_sessions ||--o{ work_tasks : "课前准备任务"
-  teachers ||--o{ work_tasks : "工作任务"
-  teachers ||--o{ quick_notes : "随手记录"
-
-  schedule_rules {
-    TEXT id PK
-    TEXT teacher_id FK
-    TEXT teaching_assignment_id FK
-    TEXT semester_id FK
-    INTEGER weekday "1=周一..7=周日"
-    INTEGER period_no
-    TEXT start_time
-    TEXT end_time
-    TEXT room
-    TEXT default_lesson_id FK
-    TEXT default_chapter_id FK
-    TEXT deleted_at
-  }
-  schedule_overrides {
-    TEXT id PK
-    TEXT rule_id FK "NULL=独立调整"
-    TEXT teacher_id FK
-    TEXT semester_id FK
-    TEXT session_date
-    TEXT override_type "reschedule|substitute|cancelled|makeup|room_change|exam|activity"
-    TEXT new_date
-    TEXT substitute_name
-    TEXT room
-    TEXT deleted_at
-  }
-  class_sessions {
-    TEXT id PK
-    TEXT session_date
-    TEXT semester_id FK
-    TEXT teaching_assignment_id FK
-    TEXT class_id FK
-    TEXT subject_id FK
-    TEXT teacher_id FK
-    TEXT rule_id FK
-    TEXT override_id FK
-    INTEGER period_no
-    TEXT start_time
-    TEXT end_time
-    TEXT room
-    TEXT session_kind "regular|makeup|exam|activity"
-    TEXT status "planned|done|cancelled"
-    TEXT lesson_id FK
-    TEXT lesson_version_id FK "教案版本快照"
-    TEXT chapter_id FK
-    TEXT prep_status "todo|doing|done"
-    TEXT actual_progress
-    TEXT unfinished
-    TEXT reflection
-    TEXT next_adjustments
-  }
-  session_materials {
-    TEXT id PK
-    TEXT session_id FK
-    TEXT material_id FK
-  }
-  work_tasks {
-    TEXT id PK
-    TEXT teacher_id FK
-    TEXT category "prep|teaching|classwork|admin_research"
-    TEXT title
-    TEXT source "manual|schedule|admin"
-    TEXT session_id FK
-    TEXT class_id FK
-    TEXT priority "low|normal|high"
-    TEXT status "todo|doing|done"
-    TEXT due_at
-    TEXT deleted_at
-  }
-  quick_notes {
-    TEXT id PK
-    TEXT teacher_id FK
-    TEXT content
-    TEXT filed_kind "work_task|growth_log"
-    TEXT filed_ref_id
-    TEXT deleted_at
   }

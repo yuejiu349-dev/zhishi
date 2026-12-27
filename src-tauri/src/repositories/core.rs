@@ -3,36 +3,35 @@ use crate::db::{
     export_database, open_connection, schema_version, validate_database, Db, DbError, DbResult,
 };
 use crate::repositories::{
-    ai, classes, lessons, library, relationships, schedule, students, teachers, workspace,
+    classes, lessons, profile, relationships, students, teachers, textbook, workbench, workspace,
 };
 use crate::services::contracts::{
     AdminTaskDto, AdminTaskListRequest, AdminTaskTypeDto, AdminTaskUpsertRequest,
-    AiProviderDto, AiProviderSaveRequest, AuditLogDto, BackupDto, BackupKind, ChapterDto, ChapterMoveRequest,
+    AuditLogDto, BackupDto, BackupKind, ChapterNodeDto, ChapterTreeRequest,
     ChapterUpsertRequest, ClassDto, ClassRoleCreateRequest, ClassRoleDto,
-    ClassRoleUpdateRequest, DataGrantDto, GrowthLogDto, IdRequest, ImportChapterRow,
-    LessonCreateRequest, LessonDto, LessonListRequest, LessonSaveVersionRequest,
-    LessonTemplateDto, LessonVersionDto, LessonVersionSavedDto, MaterialCreateRequest,
-    MaterialDto, MaterialListRequest, ObservationUpsertRequest, OpenLessonDto,
-    OpenLessonListRequest, OpenLessonMaterialDto, OpenLessonMaterialUpsertRequest,
-    OpenLessonObservationDto, OpenLessonReflectionDto, OpenLessonUpsertRequest,
-    QuickNoteCreateRequest, QuickNoteDto, QuickNoteListRequest, ReflectionUpsertRequest,
-    ScheduleOverrideCreateRequest, ScheduleOverrideDto, ScheduleOverrideListRequest,
-    ScheduleRuleDto, ScheduleRuleListRequest, ScheduleRuleUpsertRequest, SchoolDto,
-    SemesterDto, SessionDto, SessionLeftoversDto, SessionLinkLessonRequest,
-    SessionUpdatePrepRequest, SessionUpdateRecordRequest, StudentDto,
-    StudentImportCommitRequest, StudentImportPreviewDto, StudentImportResultDto, StudentMoveDto,
-    StudentUpdateRequest, SubjectDto, SubjectTeacherDto, TeacherDto, TextbookDto,
-    TextbookUpsertRequest, TeachingAssignmentCreateRequest, TeachingAssignmentDto,
-    TeachingAssignmentUpdateRequest, WorkTaskCreateRequest, WorkTaskDto, WorkTaskListRequest,
-    WorkTaskSyncDto, WorkTaskUpdateRequest, WorkspaceDto, YearDto,
+    ClassRoleUpdateRequest, GrowthLogDto, LessonCreateRequest, LessonDto, LessonListRequest,
+    LessonSaveVersionRequest, LessonTemplateDto, LessonVersionDto, LessonVersionSavedDto,
+    ObservationUpsertRequest, OpenLessonDto, OpenLessonListRequest, OpenLessonMaterialDto,
+    OpenLessonMaterialUpsertRequest, OpenLessonObservationDto, OpenLessonReflectionDto,
+    OpenLessonUpsertRequest, QuickNoteDto, QuickNoteListRequest, QuickNoteUpsertRequest,
+    ReflectionUpsertRequest, ScheduleAdjustmentDto, ScheduleAdjustmentHistoryDto,
+    ScheduleAdjustmentListRequest, ScheduleAdjustmentRequest, ScheduleBulkResultDto,
+    ScheduleOccurrenceDto, ScheduleOccurrenceListRequest, ScheduleSeriesCreateRequest,
+    ScheduleSeriesUpdateRequest, ScheduleUpsertRequest, SchoolDto,
+    SemesterDto, StudentDto, StudentImportCommitRequest, StudentImportPreviewDto,
+    StudentImportResultDto, StudentMoveDto, StudentUpdateRequest, SubjectDto, SubjectTeacherDto,
+    TeacherDto, TeachingAssignmentCreateRequest, TeachingAssignmentDto,
+    TeachingAssignmentUpdateRequest, TextbookArchiveRequest, TextbookDto, TextbookListRequest,
+    TextbookUpsertRequest, WorkflowDto, WorkflowHistoryDto, WorkflowUpsertRequest, WorkspaceDto,
+    YearDto,
 };
-use crate::services::error::{CoreError, ErrorCode, Result};
+use crate::services::error::{CoreError, ErrorCode, Result, RiskNotice};
 use crate::services::repository::{
-    AttachmentRecord, DatabaseCounts, DatabaseInspection, NewAttachment, NewBackupRecord,
-    Repository,
+    AttachmentLinkRow, AttachmentRecord, DatabaseCounts, DatabaseInspection, NewAttachment,
+    NewBackupRecord, Repository,
 };
 use crate::services::{iso8601_now, random_id};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use std::path::Path;
 
 pub struct LocalRepository {
@@ -65,12 +64,18 @@ impl LocalRepository {
             return Ok(None);
         };
         map_db(
-            self.db
-                .read(|connection| match teachers::get(connection, &id) {
-                    Ok(teacher) => Ok(Some(teacher_dto(teacher))),
-                    Err(DbError::Sqlite(rusqlite::Error::QueryReturnedNoRows)) => Ok(None),
-                    Err(error) => Err(error),
-                }),
+            self.db.read(|connection| match profile::get(connection, &id) {
+                Ok(teacher) => Ok(Some(TeacherDto {
+                    id: teacher.id,
+                    name: teacher.name,
+                    title: teacher.title,
+                    primary_subject_id: teacher.primary_subject_id,
+                    updated_at: teacher.updated_at,
+                    startup_lock: teacher.startup_lock,
+                })),
+                Err(DbError::NotFound(_)) => Ok(None),
+                Err(error) => Err(error),
+            }),
         )
     }
 
@@ -128,7 +133,7 @@ impl LocalRepository {
                 initialize_academic_calendar(tx, &now)?;
                 id
             };
-            Ok(teacher_dto(teachers::get(tx, &id)?))
+            Ok(teacher_dto(tx, &id)?)
         }))
     }
 
@@ -181,9 +186,9 @@ impl LocalRepository {
         grade: &str,
         class_no: Option<i64>,
     ) -> Result<ClassDto> {
-        if self.self_teacher_id()?.is_none() {
-            return Err(CoreError::forbidden("请先完成教师建档，再创建班级"));
-        }
+        let owner = self
+            .self_teacher_id()?
+            .ok_or_else(|| CoreError::forbidden("请先完成教师建档，再创建班级"))?;
         let academic_year_id = academic_year_id.trim();
         if academic_year_id.is_empty() {
             return Err(CoreError::validation("请选择学年"));
@@ -202,8 +207,9 @@ impl LocalRepository {
             let duplicate: Option<String> = tx
                 .query_row(
                     "SELECT id FROM classes
-                      WHERE academic_year_id=?1 AND name=?2 AND deleted_at IS NULL",
-                    params![academic_year_id, name],
+                      WHERE academic_year_id=?1 AND name=?2 AND deleted_at IS NULL
+                        AND owner_teacher_id=?3",
+                    params![academic_year_id, name, owner],
                     |row| row.get(0),
                 )
                 .optional()?;
@@ -221,6 +227,7 @@ impl LocalRepository {
                     grade,
                     class_no,
                     note: None,
+                    owner_teacher_id: &owner,
                     now: &now,
                 },
             )?;
@@ -233,6 +240,8 @@ impl LocalRepository {
         year_id: Option<&str>,
         include_archived: bool,
     ) -> Result<Vec<ClassDto>> {
+        // 只显示当前教师自己的班级；其他档案的班级不可见、不可选。
+        let owner = self.self_teacher_id()?;
         map_db(self.db.read(|connection| {
             let mut statement = connection.prepare(
                 "SELECT c.id,c.academic_year_id,c.name,c.grade,c.class_no,c.status,c.updated_at,
@@ -245,24 +254,28 @@ impl LocalRepository {
                           ORDER BY r.start_date DESC LIMIT 1) AS head_name
                    FROM classes c
                   WHERE c.deleted_at IS NULL
+                    AND c.owner_teacher_id=?3
                     AND (?1 IS NULL OR c.academic_year_id=?1)
                     AND (?2=1 OR c.status<>'archived')
                   ORDER BY c.academic_year_id DESC,c.class_no,c.name,c.id",
             )?;
-            let rows = statement.query_map(params![year_id, include_archived as i64], |row| {
-                Ok(ClassDto {
-                    id: row.get(0)?,
-                    academic_year_id: row.get(1)?,
-                    name: row.get(2)?,
-                    grade: row.get(3)?,
-                    class_no: row.get(4)?,
-                    status: row.get(5)?,
-                    updated_at: row.get(6)?,
-                    student_count: row.get(7)?,
-                    head_teacher_name: row.get(8)?,
-                    subject_teachers: Vec::new(),
-                })
-            })?;
+            let rows = statement.query_map(
+                params![year_id, include_archived as i64, owner],
+                |row| {
+                    Ok(ClassDto {
+                        id: row.get(0)?,
+                        academic_year_id: row.get(1)?,
+                        name: row.get(2)?,
+                        grade: row.get(3)?,
+                        class_no: row.get(4)?,
+                        status: row.get(5)?,
+                        updated_at: row.get(6)?,
+                        student_count: row.get(7)?,
+                        head_teacher_name: row.get(8)?,
+                        subject_teachers: Vec::new(),
+                    })
+                },
+            )?;
             let mut classes = rows.collect::<std::result::Result<Vec<_>, _>>()?;
             drop(statement);
             for class in &mut classes {
@@ -777,220 +790,40 @@ impl LocalRepository {
         }))
     }
 
-    // ---------- 本轮集中完善：课程表 / 实例 / 任务 / 随手记 ----------
+    // ---- 今日工作台 / 课程表 / 课程工作流 ----
 
-    pub fn list_schedule_rules(
+    pub fn list_occurrences(
         &self,
         teacher_id: &str,
-        request: &ScheduleRuleListRequest,
-    ) -> Result<Vec<ScheduleRuleDto>> {
+        request: &ScheduleOccurrenceListRequest,
+    ) -> Result<Vec<ScheduleOccurrenceDto>> {
         map_db(self.db.read(|connection| {
-            schedule::list_rules(connection, teacher_id, request.semester_id.as_deref())
+            workbench::list_occurrences(connection, teacher_id, request)
         }))
     }
 
-    pub fn upsert_schedule_rule(
+    pub fn upsert_occurrence(
         &self,
         teacher_id: &str,
-        request: &ScheduleRuleUpsertRequest,
-    ) -> Result<ScheduleRuleDto> {
+        request: &ScheduleUpsertRequest,
+    ) -> Result<ScheduleOccurrenceDto> {
         let now = iso8601_now();
-        map_db(self.db.write(|tx| schedule::upsert_rule(tx, teacher_id, request, &now)))
+        map_db(
+            self.db
+                .write(|tx| workbench::upsert_occurrence(tx, teacher_id, request, &now)),
+        )
     }
 
-    pub fn delete_schedule_rule(&self, teacher_id: &str, id: &str) -> Result<()> {
+    pub fn apply_adjustment(
+        &self,
+        teacher_id: &str,
+        request: &ScheduleAdjustmentRequest,
+    ) -> Result<ScheduleAdjustmentDto> {
         let now = iso8601_now();
-        map_db(self.db.write(|tx| schedule::delete_rule(tx, teacher_id, id, &now)))
-    }
-
-    pub fn list_schedule_overrides(
-        &self,
-        teacher_id: &str,
-        request: &ScheduleOverrideListRequest,
-    ) -> Result<Vec<ScheduleOverrideDto>> {
-        map_db(self.db.read(|connection| {
-            schedule::list_overrides(
-                connection,
-                teacher_id,
-                request.semester_id.as_deref(),
-                request.from_date.as_deref(),
-                request.to_date.as_deref(),
-            )
-        }))
-    }
-
-    pub fn create_schedule_override(
-        &self,
-        teacher_id: &str,
-        request: &ScheduleOverrideCreateRequest,
-    ) -> Result<ScheduleOverrideDto> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| schedule::create_override(tx, teacher_id, request, &now)))
-    }
-
-    pub fn delete_schedule_override(&self, teacher_id: &str, id: &str) -> Result<()> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| schedule::delete_override(tx, teacher_id, id, &now)))
-    }
-
-    pub fn list_sessions(
-        &self,
-        teacher_id: &str,
-        from: &str,
-        to: &str,
-    ) -> Result<Vec<SessionDto>> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| schedule::ensure_sessions(tx, teacher_id, from, to, &now)))?;
-        map_db(self.db.read(|connection| {
-            schedule::list_sessions(connection, teacher_id, from, to)
-        }))
-    }
-
-    pub fn get_session(&self, teacher_id: &str, id: &str) -> Result<SessionDto> {
-        map_db(self.db.read(|connection| schedule::session_by_id(connection, teacher_id, id)))
-    }
-
-    pub fn link_session_lesson(
-        &self,
-        teacher_id: &str,
-        request: &SessionLinkLessonRequest,
-    ) -> Result<SessionDto> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| schedule::link_session_lesson(tx, teacher_id, request, &now)))
-    }
-
-    pub fn update_session_prep(
-        &self,
-        teacher_id: &str,
-        request: &SessionUpdatePrepRequest,
-    ) -> Result<SessionDto> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| schedule::update_session_prep(tx, teacher_id, request, &now)))
-    }
-
-    pub fn update_session_record(
-        &self,
-        teacher_id: &str,
-        request: &SessionUpdateRecordRequest,
-    ) -> Result<SessionDto> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| schedule::update_session_record(tx, teacher_id, request, &now)))
-    }
-
-    pub fn complete_session(&self, teacher_id: &str, id: &str) -> Result<SessionDto> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| schedule::complete_session(tx, teacher_id, id, &now)))
-    }
-
-    pub fn session_leftovers(&self, teacher_id: &str, id: &str) -> Result<SessionLeftoversDto> {
-        map_db(self.db.read(|connection| {
-            let session = schedule::session_by_id(connection, teacher_id, id)?;
-            schedule::previous_leftovers(connection, teacher_id, &session)
-        }))
-    }
-
-    pub fn list_session_materials(
-        &self,
-        teacher_id: &str,
-        session_id: &str,
-    ) -> Result<Vec<MaterialDto>> {
-        map_db(self.db.read(|connection| {
-            schedule::list_session_materials(connection, teacher_id, session_id)
-        }))
-    }
-
-    pub fn link_session_material(
-        &self,
-        teacher_id: &str,
-        session_id: &str,
-        material_id: &str,
-    ) -> Result<()> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| {
-            schedule::link_session_material(tx, teacher_id, session_id, material_id, &now)
-        }))
-    }
-
-    pub fn unlink_session_material(
-        &self,
-        teacher_id: &str,
-        session_id: &str,
-        material_id: &str,
-    ) -> Result<()> {
-        map_db(self.db.write(|tx| {
-            schedule::unlink_session_material(tx, teacher_id, session_id, material_id)
-        }))
-    }
-
-    pub fn list_materials(
-        &self,
-        teacher_id: &str,
-        request: &MaterialListRequest,
-    ) -> Result<Vec<MaterialDto>> {
-        map_db(self.db.read(|connection| schedule::list_materials(connection, teacher_id, request)))
-    }
-
-    pub fn create_material(
-        &self,
-        teacher_id: &str,
-        request: &MaterialCreateRequest,
-    ) -> Result<MaterialDto> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| schedule::create_material(tx, teacher_id, request, &now)))
-    }
-
-    pub fn list_work_tasks(
-        &self,
-        teacher_id: &str,
-        request: &WorkTaskListRequest,
-    ) -> Result<Vec<WorkTaskDto>> {
-        map_db(self.db.read(|connection| schedule::list_tasks(connection, teacher_id, request)))
-    }
-
-    pub fn create_work_task(
-        &self,
-        teacher_id: &str,
-        request: &WorkTaskCreateRequest,
-    ) -> Result<WorkTaskDto> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| schedule::create_task(tx, teacher_id, request, &now)))
-    }
-
-    pub fn update_work_task(
-        &self,
-        teacher_id: &str,
-        request: &WorkTaskUpdateRequest,
-    ) -> Result<WorkTaskDto> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| schedule::update_task(tx, teacher_id, request, &now)))
-    }
-
-    pub fn complete_work_task(&self, teacher_id: &str, id: &str) -> Result<WorkTaskDto> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| schedule::complete_task(tx, teacher_id, id, &now)))
-    }
-
-    pub fn postpone_work_task(
-        &self,
-        teacher_id: &str,
-        id: &str,
-        due_at: &str,
-    ) -> Result<WorkTaskDto> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| schedule::postpone_task(tx, teacher_id, id, due_at, &now)))
-    }
-
-    pub fn sync_prep_tasks(
-        &self,
-        teacher_id: &str,
-        from: &str,
-        to: &str,
-    ) -> Result<WorkTaskSyncDto> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| {
-            let (created, removed) = schedule::sync_prep_tasks(tx, teacher_id, from, to, &now)?;
-            Ok(WorkTaskSyncDto { created, removed })
-        }))
+        map_db(
+            self.db
+                .write(|tx| workbench::apply_adjustment(tx, teacher_id, request, &now)),
+        )
     }
 
     pub fn list_quick_notes(
@@ -998,225 +831,173 @@ impl LocalRepository {
         teacher_id: &str,
         request: &QuickNoteListRequest,
     ) -> Result<Vec<QuickNoteDto>> {
-        let include_filed = request.include_filed.unwrap_or(false);
-        let limit = request.limit.unwrap_or(50).clamp(1, 200);
         map_db(self.db.read(|connection| {
-            schedule::list_notes(connection, teacher_id, include_filed, limit)
+            workbench::list_quick_notes(connection, teacher_id, request)
         }))
     }
 
-    pub fn create_quick_note(
+    pub fn upsert_quick_note(
         &self,
         teacher_id: &str,
-        request: &QuickNoteCreateRequest,
+        request: &QuickNoteUpsertRequest,
     ) -> Result<QuickNoteDto> {
         let now = iso8601_now();
-        map_db(self.db.write(|tx| schedule::create_note(tx, teacher_id, request, &now)))
+        map_db(
+            self.db
+                .write(|tx| workbench::upsert_quick_note(tx, teacher_id, request, &now)),
+        )
     }
 
-    pub fn delete_quick_note(&self, teacher_id: &str, id: &str) -> Result<()> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| schedule::delete_note(tx, teacher_id, id, &now)))
-    }
-
-    /// 随手记归档：转工作任务或成长日志，单事务完成并回写 filed 留痕。
-    pub fn file_quick_note(
+    pub fn categorize_quick_note(
         &self,
         teacher_id: &str,
-        note_id: &str,
-        target: &str,
-        category: Option<&str>,
+        id: &str,
+        category: &str,
+        lesson_id: Option<&str>,
+        task_id: Option<&str>,
     ) -> Result<QuickNoteDto> {
         let now = iso8601_now();
         map_db(self.db.write(|tx| {
-            let note = schedule::note_by_id(tx, teacher_id, note_id)?;
-            if note.filed_kind.is_some() {
-                return Err(DbError::Conflict("该随手记录已经归档过".into()));
-            }
-            let title: String = note.content.chars().take(40).collect();
-            let filed_ref_id = match target {
-                "work_task" => {
-                    let task = schedule::create_task(
-                        tx,
-                        teacher_id,
-                        &WorkTaskCreateRequest {
-                            category: category.unwrap_or("teaching").to_string(),
-                            title,
-                            detail: Some(note.content.clone()),
-                            source: Some("manual".to_string()),
-                            source_ref_id: Some(note.id.clone()),
-                            session_id: None,
-                            class_id: None,
-                            priority: None,
-                            due_at: None,
-                        },
-                        &now,
-                    )?;
-                    task.id
-                }
-                "growth_log" => {
-                    let entry = workspace::add_growth_log(
-                        tx,
-                        teacher_id,
-                        "note",
-                        &title,
-                        &serde_json::json!({"text": note.content, "fromQuickNote": note.id}),
-                        &now,
-                    )?;
-                    entry.id
-                }
-                other => {
-                    return Err(DbError::InvalidInput(format!(
-                        "随手记归档目标不合法：{other}（只允许 work_task / growth_log）"
-                    )))
-                }
-            };
-            schedule::mark_note_filed(tx, teacher_id, note_id, target, &filed_ref_id, &now)
+            workbench::categorize_quick_note(tx, teacher_id, id, category, lesson_id, task_id, &now)
         }))
     }
 
-    // ---------- 本轮集中完善：教材 / 章节 ----------
+    pub fn list_workflows(&self, occurrence_id: &str) -> Result<Vec<WorkflowDto>> {
+        map_db(
+            self.db
+                .read(|connection| workbench::list_workflows(connection, occurrence_id)),
+        )
+    }
 
-    pub fn list_textbooks(&self, subject_id: Option<&str>) -> Result<Vec<TextbookDto>> {
-        map_db(self.db.read(|connection| library::list_textbooks(connection, subject_id)))
+    pub fn previous_workflow(&self, occurrence_id: &str) -> Result<Option<WorkflowDto>> {
+        map_db(
+            self.db
+                .read(|connection| workbench::previous_workflow(connection, occurrence_id)),
+        )
+    }
+
+    pub fn save_workflow(
+        &self,
+        teacher_id: &str,
+        request: &WorkflowUpsertRequest,
+    ) -> Result<WorkflowDto> {
+        let now = iso8601_now();
+        map_db(
+            self.db
+                .write(|tx| workbench::save_workflow(tx, teacher_id, request, &now)),
+        )
+    }
+
+    pub fn today_overview(&self, teacher_id: &str, today: &str) -> Result<workbench::TodayOverview> {
+        map_db(
+            self.db
+                .read(|connection| workbench::today_overview(connection, teacher_id, today)),
+        )
+    }
+
+    // ---- 第二阶段：固定课程 / 删除 / 调整历史 / 同教案授课记录 ----
+
+    pub fn create_schedule_series(
+        &self,
+        teacher_id: &str,
+        request: &ScheduleSeriesCreateRequest,
+    ) -> Result<ScheduleBulkResultDto> {
+        let now = iso8601_now();
+        map_db(
+            self.db
+                .write(|tx| workbench::create_series(tx, teacher_id, request, &now)),
+        )
+    }
+
+    pub fn update_schedule_series(
+        &self,
+        teacher_id: &str,
+        request: &ScheduleSeriesUpdateRequest,
+    ) -> Result<ScheduleBulkResultDto> {
+        let now = iso8601_now();
+        map_db(
+            self.db
+                .write(|tx| workbench::update_series(tx, teacher_id, request, &now)),
+        )
+    }
+
+    pub fn delete_occurrence(&self, teacher_id: &str, id: &str, force: bool) -> Result<usize> {
+        let now = iso8601_now();
+        map_db(
+            self.db
+                .write(|tx| workbench::delete_occurrence(tx, teacher_id, id, &now, force)),
+        )
+    }
+
+    pub fn list_schedule_adjustments(
+        &self,
+        request: &ScheduleAdjustmentListRequest,
+    ) -> Result<Vec<ScheduleAdjustmentHistoryDto>> {
+        map_db(
+            self.db
+                .read(|connection| workbench::list_adjustments(connection, request)),
+        )
+    }
+
+    pub fn lesson_workflow_history(
+        &self,
+        lesson_id: &str,
+        limit: i64,
+    ) -> Result<Vec<WorkflowHistoryDto>> {
+        map_db(self.db.read(|connection| {
+            workbench::lesson_workflow_history(connection, lesson_id, limit)
+        }))
+    }
+
+    // ---- 教材 / 章节树（课时 = 叶子章节）----
+
+    pub fn list_textbooks(&self, request: &TextbookListRequest) -> Result<Vec<TextbookDto>> {
+        map_db(self.db.read(|connection| textbook::list_textbooks(connection, request)))
     }
 
     pub fn upsert_textbook(&self, request: &TextbookUpsertRequest) -> Result<TextbookDto> {
         let now = iso8601_now();
-        map_db(self.db.write(|tx| library::upsert_textbook(tx, request, &now)))
+        map_db(
+            self.db
+                .write(|tx| textbook::upsert_textbook(tx, request, &now)),
+        )
     }
 
-    pub fn delete_textbook(&self, request: &IdRequest) -> Result<()> {
-        map_db(self.db.write(|tx| library::delete_textbook(tx, &request.id)))
-    }
-
-    pub fn list_chapters(&self, textbook_id: &str) -> Result<Vec<ChapterDto>> {
-        map_db(self.db.read(|connection| library::list_chapters(connection, textbook_id)))
-    }
-
-    pub fn upsert_chapter(&self, request: &ChapterUpsertRequest) -> Result<ChapterDto> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| library::upsert_chapter(tx, request, &now)))
-    }
-
-    pub fn delete_chapter(&self, textbook_id: &str, id: &str) -> Result<()> {
-        map_db(self.db.write(|tx| library::delete_chapter(tx, textbook_id, id)))
-    }
-
-    pub fn move_chapter(&self, request: &ChapterMoveRequest) -> Result<ChapterDto> {
-        map_db(self.db.write(|tx| {
-            library::move_chapter(tx, &request.textbook_id, &request.id, &request.direction)
-        }))
-    }
-
-    pub fn import_chapters(
+    pub fn set_textbook_archived(
         &self,
-        textbook_id: &str,
-        rows: &[ImportChapterRow],
-    ) -> Result<usize> {
+        request: &TextbookArchiveRequest,
+    ) -> Result<TextbookDto> {
         let now = iso8601_now();
-        map_db(self.db.write(|tx| library::import_chapters(tx, textbook_id, rows, &now)))
+        map_db(
+            self.db
+                .write(|tx| textbook::set_textbook_archived(tx, request, &now)),
+        )
     }
 
-    // ---------- 本轮集中完善：AI 数据层 ----------
-
-    pub fn list_ai_providers(&self) -> Result<Vec<(AiProviderDto, Option<String>)>> {
-        map_db(self.db.read(|connection| ai::list_providers(connection)))
+    pub fn chapter_tree(&self, request: &ChapterTreeRequest) -> Result<Vec<ChapterNodeDto>> {
+        map_db(self.db.read(|connection| textbook::chapter_tree(connection, request)))
     }
 
-    pub fn get_ai_provider(&self, id: &str) -> Result<(AiProviderDto, Option<String>)> {
-        map_db(self.db.read(|connection| ai::provider_by_id(connection, id)))
-    }
-
-    pub fn default_ai_provider(&self) -> Result<(AiProviderDto, Option<String>)> {
-        map_db(self.db.read(|connection| ai::default_provider(connection)))
-    }
-
-    pub fn get_data_grant(&self, teacher_id: &str, id: &str) -> Result<DataGrantDto> {
-        map_db(self.db.read(|connection| ai::grant_by_id(connection, teacher_id, id)))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn save_ai_provider(
-        &self,
-        id: &str,
-        request: &AiProviderSaveRequest,
-        kind: &str,
-        key_ref: Option<&str>,
-        set_key_ref: bool,
-    ) -> Result<(AiProviderDto, Option<String>)> {
+    pub fn upsert_chapter(&self, request: &ChapterUpsertRequest) -> Result<ChapterNodeDto> {
         let now = iso8601_now();
-        map_db(self.db.write(|tx| {
-            ai::save_provider(tx, id, request, kind, key_ref, set_key_ref, &now)
-        }))
+        map_db(
+            self.db
+                .write(|tx| textbook::upsert_chapter(tx, request, &now)),
+        )
     }
 
-    pub fn delete_ai_provider(&self, id: &str) -> Result<()> {
-        map_db(self.db.write(|tx| ai::delete_provider(tx, id)))
+    pub fn delete_chapter(&self, id: &str, force: bool) -> Result<usize> {
+        map_db(self.db.write(|tx| textbook::delete_chapter(tx, id, force)))
     }
 
-    pub fn update_ai_provider_test_result(&self, id: &str, ok: bool) -> Result<()> {
+    pub fn delete_textbook(&self, id: &str, force: bool) -> Result<usize> {
+        map_db(self.db.write(|tx| textbook::delete_textbook(tx, id, force)))
+    }
+
+    pub fn delete_lesson(&self, teacher_id: &str, id: &str, force: bool) -> Result<usize> {
         let now = iso8601_now();
-        map_db(self.db.write(|tx| ai::update_provider_test_result(tx, id, ok, &now)))
+        map_db(self.db.write(|tx| lessons::delete_lesson(tx, teacher_id, id, &now, force)))
     }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_data_grant(
-        &self,
-        teacher_id: &str,
-        purpose: &str,
-        level: &str,
-        scope_json: &str,
-        payload_hash: Option<&str>,
-        include_names: bool,
-        expires_at: &str,
-    ) -> Result<DataGrantDto> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| {
-            ai::create_grant(
-                tx, teacher_id, purpose, level, scope_json, payload_hash, include_names,
-                expires_at, &now,
-            )
-        }))
-    }
-
-    pub fn revoke_data_grant(&self, teacher_id: &str, id: &str) -> Result<()> {
-        let now = iso8601_now();
-        map_db(self.db.write(|tx| ai::revoke_grant(tx, teacher_id, id, &now)))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn log_ai_request(
-        &self,
-        teacher_id: &str,
-        provider_id: Option<&str>,
-        model: &str,
-        purpose: &str,
-        grant_id: Option<&str>,
-        prompt_hash: &str,
-        tokens_in: Option<i64>,
-        tokens_out: Option<i64>,
-        status: &str,
-        error_code: Option<&str>,
-    ) -> Result<String> {
-        let now = iso8601_now();
-        let id = random_id("aireq");
-        let id_for_tx = id.clone();
-        map_db(self.db.write(|tx| {
-            ai::insert_ai_request(
-                tx, &id_for_tx, teacher_id, provider_id, model, purpose, grant_id, prompt_hash,
-                tokens_in, tokens_out, status, error_code, &now,
-            )?;
-            if let Some(grant_id) = grant_id {
-                if status == "ok" {
-                    ai::mark_grant_used(tx, grant_id, &now)?;
-                }
-            }
-            Ok(())
-        }))?;
-        Ok(id)
-    }
-
 }
 
 impl Repository for LocalRepository {
@@ -1315,21 +1096,40 @@ impl Repository for LocalRepository {
     ) -> Result<Vec<AttachmentRecord>> {
         map_db(self.db.read(|connection| {
             let mut statement = connection.prepare(
-                "SELECT l.id,a.id,a.sha256,a.file_name,a.mime,a.size_bytes,a.created_at
+                "SELECT a.id,a.sha256,a.file_name,a.mime,a.size_bytes,a.created_at
                    FROM attachment_links l
                    JOIN attachments a ON a.id=l.attachment_id
                   WHERE l.link_type=?1 AND l.link_id=?2 AND a.deleted_at IS NULL
                   ORDER BY l.created_at,l.id",
             )?;
-            let rows = statement.query_map(params![link_type, link_id], |row| {
-                Ok(AttachmentRecord {
-                    link_id: row.get(0)?,
-                    id: row.get(1)?,
-                    sha256: row.get(2)?,
-                    file_name: row.get(3)?,
-                    mime: row.get(4)?,
-                    size_bytes: row.get::<_, i64>(5)? as u64,
-                    created_at: row.get(6)?,
+            let rows = statement.query_map(params![link_type, link_id], map_attachment)?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        }))
+    }
+
+    fn attachment_links(&self) -> Result<Vec<AttachmentLinkRow>> {
+        map_db(self.db.read(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT a.id,a.sha256,a.file_name,a.mime,a.size_bytes,a.created_at,
+                        COALESCE(l.id,''),COALESCE(l.link_type,''),COALESCE(l.link_id,''),
+                        CASE l.link_type
+                          WHEN 'lesson' THEN (SELECT title FROM lessons t WHERE t.id=l.link_id)
+                          WHEN 'open_lesson' THEN (SELECT title FROM open_lessons t WHERE t.id=l.link_id)
+                          WHEN 'admin_task' THEN (SELECT title FROM admin_tasks t WHERE t.id=l.link_id)
+                          WHEN 'student' THEN (SELECT name FROM students t WHERE t.id=l.link_id)
+                          ELSE NULL END
+                   FROM attachments a
+                   LEFT JOIN attachment_links l ON l.attachment_id=a.id
+                  WHERE a.deleted_at IS NULL
+                  ORDER BY a.created_at DESC, a.id, l.created_at, l.id",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok(AttachmentLinkRow {
+                    attachment: map_attachment(row)?,
+                    link_id: row.get(6)?,
+                    link_type: row.get(7)?,
+                    target_id: row.get(8)?,
+                    target_label: row.get(9)?,
                 })
             })?;
             Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -1465,16 +1265,154 @@ impl LocalRepository {
     fn db_key(&self) -> Key {
         self.db.key()
     }
+
+    /// AI 适配层等受限服务使用：只读连接，不得绕过 Repository 写业务数据。
+    pub(crate) fn with_read<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> DbResult<T>,
+    ) -> DbResult<T> {
+        self.db.read(f)
+    }
+
+    /// AI 适配层等受限服务使用：写事务（ai_providers / ai_requests 专用）。
+    pub(crate) fn with_write<T>(
+        &self,
+        f: impl FnOnce(&Transaction<'_>) -> DbResult<T>,
+    ) -> DbResult<T> {
+        self.db.write(f)
+    }
+
+    // ------------------------------------------------------------ 个人中心 / 多教师档案
+
+    pub fn profiles(&self) -> Result<Vec<profile::TeacherProfile>> {
+        map_db(self.db.read(profile::list))
+    }
+
+    pub fn profile_by_id(&self, id: &str) -> Result<profile::TeacherProfile> {
+        map_db(self.db.read(|connection| profile::get(connection, id)))
+    }
+
+    /// 当前教师的完整档案（含 password_hash，仅供密码校验，不得序列化给前端）。
+    pub fn self_teacher_profile(&self) -> Result<Option<profile::TeacherProfile>> {
+        let Some(id) = self.self_teacher_id()? else {
+            return Ok(None);
+        };
+        map_db(self.db.read(|connection| {
+            match profile::get(connection, &id) {
+                Ok(row) => Ok(Some(row)),
+                Err(DbError::NotFound(_)) => Ok(None),
+                Err(error) => Err(error),
+            }
+        }))
+    }
+
+    pub fn create_teacher_row(&self, name: &str, subject: Option<&str>) -> Result<String> {
+        let now = iso8601_now();
+        map_db(self.db.write(|tx| {
+            let id = random_id("teacher");
+            teachers::insert(
+                tx,
+                teachers::NewTeacher {
+                    id: &id,
+                    staff_no: None,
+                    name,
+                    title: None,
+                    primary_subject_id: subject,
+                    note: None,
+                    now: &now,
+                },
+            )?;
+            Ok(id)
+        }))
+    }
+
+    pub fn update_teacher_row(&self, id: &str, patch: &profile::ProfilePatch<'_>) -> Result<()> {
+        let now = iso8601_now();
+        map_db(self.db.write(|tx| profile::update_profile(tx, id, patch, &now)))
+    }
+
+    pub fn set_current_teacher(&self, id: &str) -> Result<()> {
+        let now = iso8601_now();
+        map_db(self.db.write(|tx| profile::set_current_id(tx, id, &now)))
+    }
+
+    pub fn clear_current_teacher(&self) -> Result<()> {
+        map_db(self.db.write(|tx| {
+            tx.execute("DELETE FROM app_meta WHERE key='self_teacher_id'", [])?;
+            Ok(())
+        }))
+    }
+
+    pub fn set_teacher_password(&self, id: &str, hash: Option<&str>, algo: Option<&str>) -> Result<()> {
+        let now = iso8601_now();
+        map_db(self.db.write(|tx| profile::set_password(tx, id, hash, algo, &now)))
+    }
+
+    pub fn set_teacher_startup_lock(&self, id: &str, enabled: bool) -> Result<()> {
+        let now = iso8601_now();
+        map_db(self.db.write(|tx| profile::set_startup_lock(tx, id, enabled, &now)))
+    }
+
+    pub fn soft_delete_teacher(&self, id: &str) -> Result<()> {
+        let now = iso8601_now();
+        map_db(self.db.write(|tx| profile::soft_delete(tx, id, &now)))
+    }
+
+    pub fn purge_teacher(&self, id: &str) -> Result<()> {
+        map_db(self.db.write(|tx| profile::purge(tx, id)))
+    }
+
+    pub fn teacher_scope_counts(&self, id: &str) -> Result<profile::TeacherScopeCounts> {
+        map_db(self.db.read(|connection| profile::scope_counts(connection, id)))
+    }
+
+    pub fn subject_name(&self, id: &str) -> Result<Option<String>> {
+        map_db(self.db.read(|connection| {
+            Ok(connection
+                .query_row("SELECT name FROM subjects WHERE id=?1", params![id], |row| row.get(0))
+                .optional()?)
+        }))
+    }
+
+    /// 任教班级派生：任教关系 + 班主任角色，去重；这是「任教班级」的唯一事实来源。
+    pub fn teaching_class_names(&self, teacher_id: &str) -> Result<Vec<String>> {
+        map_db(self.db.read(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT DISTINCT c.name FROM classes c
+                  WHERE c.deleted_at IS NULL AND (
+                    EXISTS (SELECT 1 FROM teaching_assignments a
+                             WHERE a.class_id=c.id AND a.teacher_id=?1 AND a.voided_at IS NULL)
+                 OR EXISTS (SELECT 1 FROM class_management_roles r
+                             WHERE r.class_id=c.id AND r.teacher_id=?1 AND r.voided_at IS NULL))
+                  ORDER BY c.name",
+            )?;
+            let rows = statement.query_map(params![teacher_id], |row| row.get::<_, String>(0))?;
+            let names = rows.collect::<std::result::Result<Vec<String>, _>>()?;
+            Ok(names)
+        }))
+    }
+
+    pub fn ai_provider_ids_of(&self, teacher_id: &str) -> Result<Vec<String>> {
+        map_db(self.db.read(|connection| {
+            let mut statement =
+                connection.prepare("SELECT id FROM ai_providers WHERE owner_teacher_id=?1")?;
+            let rows = statement.query_map(params![teacher_id], |row| row.get::<_, String>(0))?;
+            let ids = rows.collect::<std::result::Result<Vec<String>, _>>()?;
+            Ok(ids)
+        }))
+    }
 }
 
-fn teacher_dto(teacher: teachers::Teacher) -> TeacherDto {
-    TeacherDto {
+fn teacher_dto(tx: &Transaction<'_>, id: &str) -> DbResult<TeacherDto> {
+    let teacher = profile::get(tx, id)?;
+    Ok(TeacherDto {
         id: teacher.id,
         name: teacher.name,
         title: teacher.title,
         primary_subject_id: teacher.primary_subject_id,
         updated_at: teacher.updated_at,
-    }
+        startup_lock: teacher.startup_lock,
+    })
 }
 
 fn class_by_id(connection: &Connection, id: &str) -> DbResult<ClassDto> {
@@ -1533,7 +1471,7 @@ fn initialize_academic_calendar(tx: &rusqlite::Transaction<'_>, now: &str) -> Db
         .map_err(|_| DbError::Integrity("无法从系统时间解析学年".into()))?;
     let month: u32 = now[5..7]
         .parse()
-        .map_err(|_| DbError::Integrity("无法从系统时间解析学期".into()))?;
+        .map_err(|_| DbError::Integrity("无法从系统时间解析学年".into()))?;
     let start_year = if month >= 8 { year } else { year - 1 };
     let year_id = format!("year-{start_year}");
     let year_name = format!("{start_year}-{}", start_year + 1);
@@ -1618,7 +1556,6 @@ fn count(connection: &Connection, sql: &str) -> DbResult<u64> {
 
 fn map_attachment(row: &Row<'_>) -> rusqlite::Result<AttachmentRecord> {
     Ok(AttachmentRecord {
-        link_id: None,
         id: row.get(0)?,
         sha256: row.get(1)?,
         file_name: row.get(2)?,
@@ -1630,7 +1567,6 @@ fn map_attachment(row: &Row<'_>) -> rusqlite::Result<AttachmentRecord> {
 
 fn new_attachment_record(attachment: &NewAttachment) -> AttachmentRecord {
     AttachmentRecord {
-        link_id: None,
         id: attachment.id.clone(),
         sha256: attachment.sha256.clone(),
         file_name: attachment.file_name.clone(),
@@ -1668,6 +1604,14 @@ fn map_db<T>(result: DbResult<T>) -> Result<T> {
 }
 
 fn map_db_error(error: DbError) -> CoreError {
+    if let DbError::Risk(risk) = &error {
+        return CoreError::conflict(risk.message.clone()).with_risk(RiskNotice {
+            summary: risk.message.clone(),
+            impact: risk.impact.clone(),
+            reversible: risk.reversible,
+            advice: risk.advice.clone(),
+        });
+    }
     let code = match error {
         DbError::Locked | DbError::Closed => ErrorCode::DbBusy,
         DbError::InvalidInput(_) => ErrorCode::Validation,

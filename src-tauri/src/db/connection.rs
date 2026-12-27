@@ -3,8 +3,13 @@ use super::migrations::{self, CORE_MIGRATIONS};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
 pub const DB_KEY_LEN: usize = 32;
+
+/// 等待连接锁的上限；与 SQLite 自身的 `busy_timeout` 保持一致。
+const LOCK_WAIT: Duration = Duration::from_secs(5);
+const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 /// 唯一数据库入口。写事务只能由 `write` 创建，Repository 只接收事务引用。
 pub struct Db {
@@ -81,11 +86,22 @@ impl Db {
         Ok(())
     }
 
+    /// 取连接锁。前端会并发发起多条命令，短暂的锁竞争应当排队等待而不是报 `E_DB_BUSY`；
+    /// 超过 `LOCK_WAIT` 仍拿不到，才视为嵌套读写事务或连接被长期占用。
     fn lock(&self) -> DbResult<MutexGuard<'_, Option<Connection>>> {
-        self.connection.try_lock().map_err(|error| match error {
-            TryLockError::Poisoned(_) => DbError::Integrity("数据库连接锁已中毒".into()),
-            TryLockError::WouldBlock => DbError::Locked,
-        })
+        let deadline = Instant::now() + LOCK_WAIT;
+        loop {
+            match self.connection.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(TryLockError::Poisoned(_)) => {
+                    return Err(DbError::Integrity("数据库连接锁已中毒".into()))
+                }
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(LOCK_POLL_INTERVAL);
+                }
+                Err(TryLockError::WouldBlock) => return Err(DbError::Locked),
+            }
+        }
     }
 }
 

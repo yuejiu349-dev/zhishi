@@ -23,6 +23,7 @@ pub struct NewClass<'a> {
     pub grade: &'a str,
     pub class_no: Option<i64>,
     pub note: Option<&'a str>,
+    pub owner_teacher_id: &'a str,
     pub now: &'a str,
 }
 
@@ -30,8 +31,8 @@ pub fn insert(tx: &Transaction<'_>, class: NewClass<'_>) -> DbResult<()> {
     tx.execute(
         "INSERT INTO classes
            (id, academic_year_id, name, grade, class_no, status, note, row_version,
-            created_at, updated_at, deleted_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'active', ?6, 1, ?7, ?7, NULL)",
+            created_at, updated_at, deleted_at, owner_teacher_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'active', ?6, 1, ?7, ?7, NULL, ?8)",
         params![
             class.id,
             class.academic_year_id,
@@ -40,6 +41,7 @@ pub fn insert(tx: &Transaction<'_>, class: NewClass<'_>) -> DbResult<()> {
             class.class_no,
             class.note,
             class.now,
+            class.owner_teacher_id,
         ],
     )?;
     Ok(())

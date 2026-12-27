@@ -11,6 +11,10 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
+    watch: {
+      // 不监视 Rust 编译输出：cargo 写 DLL 时文件被占用，监视会以 EBUSY 崩掉开发服务。
+      ignored: ["**/src-tauri/target/**", "**/src-tauri/gen/**"],
+    },
   },
   envPrefix: ["VITE_", "TAURI_"],
   build: {

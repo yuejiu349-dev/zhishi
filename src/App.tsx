@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 import { AppShell, type PageId } from "@/components/layout/app-shell";
+import { AiSettingsPage } from "@/features/ai/ai-settings-page";
 import { AttachmentsPage } from "@/features/attachments/attachments-page";
+import { LibraryPage } from "@/features/library/library-page";
+import { LessonWorkspacePage } from "@/features/lesson-workspace/lesson-workspace-page";
+import { SchedulePage } from "@/features/schedule/schedule-page";
 import { SecurityPage } from "@/features/security/security-page";
 import { SystemPage } from "@/features/system/system-page";
-import { SchedulePage } from "@/features/schedule/schedule-page";
 import { TodayPage } from "@/features/today/today-page";
 import { WorkstationPage } from "@/features/workstation/workstation-page";
 import { AdminPage, GrowthPage, OpenLessonPage } from "@/features/workspace/workspace-pages";
-import type { Teacher } from "@/types/contracts";
+import { core } from "@/lib/commands";
+import type { Subject, Teacher } from "@/types/contracts";
 
 type Theme = "light" | "dark";
 
@@ -20,8 +24,9 @@ function initialTheme(): Theme {
 export default function App() {
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [page, setPage] = useState<PageId>("today");
-  const [focusSessionId, setFocusSessionId] = useState<string | null>(null);
+  const [lessonOccurrenceId, setLessonOccurrenceId] = useState<string | null>(null);
   const [teacherName, setTeacherName] = useState<string | null>(null);
+  const [subjects, setSubjects] = useState<Subject[]>([]);
   const onTeacherChange = useCallback((teacher: Teacher | null) => {
     setTeacherName(teacher?.name || null);
   }, []);
@@ -30,6 +35,17 @@ export default function App() {
     document.documentElement.classList.toggle("dark", theme === "dark");
     window.localStorage.setItem("zhishi-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    // 公开课等页面的学科下拉统一取数据库里的学科表，不再在页面里写死。
+    core.subjectList().then(setSubjects).catch(() => setSubjects([]));
+  }, []);
+
+  const openLesson = useCallback((occurrenceId: string) => {
+    setLessonOccurrenceId(occurrenceId);
+    setPage("lesson");
+  }, []);
+  const go = useCallback((target: Exclude<PageId, "lesson">) => setPage(target), []);
 
   return (
     <AppShell
@@ -40,18 +56,22 @@ export default function App() {
       teacherName={teacherName}
     >
       {page === "today" ? (
-        <TodayPage
-          onOpenSession={(sessionId) => {
-            setFocusSessionId(sessionId);
-            setPage("schedule");
-          }}
-          onNavigate={setPage}
-        />
+        <TodayPage onOpenLesson={openLesson} />
       ) : page === "schedule" ? (
-        <SchedulePage
-          focusSessionId={focusSessionId}
-          onFocusHandled={() => setFocusSessionId(null)}
+        <SchedulePage onOpenLesson={openLesson} />
+      ) : page === "library" ? (
+        <LibraryPage onOpenLesson={openLesson} />
+      ) : page === "lesson" && lessonOccurrenceId ? (
+        <LessonWorkspacePage
+          key={lessonOccurrenceId}
+          occurrenceId={lessonOccurrenceId}
+          onBack={() => setPage("today")}
+          onGoLibrary={() => go("library")}
+          onGoSchedule={() => go("schedule")}
+          onGoAiSettings={() => go("ai")}
         />
+      ) : page === "ai" ? (
+        <AiSettingsPage />
       ) : page === "workstation" ? (
         <WorkstationPage onTeacherChange={onTeacherChange} />
       ) : page === "attachments" ? (
@@ -59,20 +79,13 @@ export default function App() {
       ) : page === "admin" ? (
         <AdminPage />
       ) : page === "openlesson" ? (
-        <OpenLessonPage
-          subjects={[
-            { id: "sub_chem", code: "CHEM", name: "化学", stage: "junior" },
-            { id: "sub_phys", code: "PHYS", name: "物理", stage: "junior" },
-            { id: "sub_math", code: "MATH", name: "数学", stage: "any" },
-            { id: "sub_chinese", code: "CHN", name: "语文", stage: "any" },
-            { id: "sub_english", code: "ENG", name: "英语", stage: "any" },
-            { id: "sub_bio", code: "BIO", name: "生物", stage: "junior" },
-          ]}
-        />
+        <OpenLessonPage subjects={subjects} />
       ) : page === "growth" ? (
         <GrowthPage />
       ) : page === "security" ? (
         <SecurityPage />
+      ) : page === "lesson" ? (
+        <TodayPage onOpenLesson={openLesson} />
       ) : (
         <SystemPage />
       )}

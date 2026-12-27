@@ -20,14 +20,17 @@ pub trait AccessPolicy: Send + Sync {
 }
 
 /// 本机单教师会话。建档提交后立即提升权限，无需重启；锁中毒时默认拒绝。
+/// `locked` 为手动锁定位：置位后除身份/备份/恢复外的业务命令一律拒绝（后端强约束，不依赖前端）。
 pub struct LocalSessionPolicy {
     teacher_id: RwLock<Option<String>>,
+    locked: std::sync::atomic::AtomicBool,
 }
 
 impl LocalSessionPolicy {
     pub fn new(teacher_id: Option<String>) -> Self {
         Self {
             teacher_id: RwLock::new(teacher_id.filter(|id| !id.trim().is_empty())),
+            locked: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -42,6 +45,14 @@ impl LocalSessionPolicy {
             .map_err(|_| CoreError::forbidden("本地访问策略不可用，请重启应用"))?;
         *slot = Some(teacher_id);
         Ok(())
+    }
+
+    pub fn set_locked(&self, locked: bool) {
+        self.locked.store(locked, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.locked.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn initialized(&self) -> Result<bool> {
@@ -59,6 +70,7 @@ impl AccessPolicy for LocalSessionPolicy {
             Action::IdentityRead | Action::IdentityWrite | Action::BackupRead | Action::Restore => {
                 Ok(())
             }
+            _ if self.is_locked() => Err(CoreError::forbidden("工作空间已锁定，请先验证身份")),
             _ if self.initialized()? => Ok(()),
             _ => Err(CoreError::forbidden("教师身份尚未初始化，请先完成教师建档")),
         }

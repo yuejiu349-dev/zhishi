@@ -1,9 +1,12 @@
 import type { ReactNode } from "react";
 import {
   Archive,
+  BookOpen,
+  Bot,
   CalendarDays,
   Database,
   GraduationCap,
+  Home,
   LayoutDashboard,
   Moon,
   Paperclip,
@@ -21,6 +24,9 @@ import { cn } from "@/lib/utils";
 export type PageId =
   | "today"
   | "schedule"
+  | "library"
+  | "lesson"
+  | "ai"
   | "workstation"
   | "attachments"
   | "admin"
@@ -39,8 +45,10 @@ type AppShellProps = {
 };
 
 const activeNavigation = [
-  { id: "today" as const, label: "今日工作台", icon: LayoutDashboard },
+  { id: "today" as const, label: "今日工作台", icon: Home },
   { id: "schedule" as const, label: "课程表", icon: CalendarDays },
+  { id: "library" as const, label: "教材与教案", icon: BookOpen },
+  { id: "ai" as const, label: "AI 设置", icon: Bot },
   { id: "workstation" as const, label: "教师与班级", icon: UsersRound },
   { id: "attachments" as const, label: "附件中心", icon: Paperclip },
   { id: "admin" as const, label: "行政事务", icon: Archive },
@@ -55,6 +63,9 @@ const futureNavigation: { label: string; icon: typeof Archive; phase: string }[]
 const PAGE_TITLE: Record<PageId, string> = {
   today: "今日工作台",
   schedule: "课程表",
+  library: "教材与教案",
+  lesson: "课程工作区",
+  ai: "AI 设置",
   workstation: "教师与班级",
   attachments: "附件中心",
   admin: "行政事务",
@@ -88,8 +99,28 @@ export function AppShell({
         <Separator />
 
         <nav aria-label="主导航" className="flex-1 space-y-1 overflow-y-auto px-3 py-5">
-          <p className="mb-2 px-3 text-[11px] font-medium uppercase tracking-[0.16em] text-muted-foreground">核心工作站</p>
-          {activeNavigation.map(({ id, label, icon: Icon }) => (
+          <p className="mb-2 px-3 text-[11px] font-medium uppercase tracking-[0.16em] text-muted-foreground">日常工作</p>
+          {activeNavigation.filter((item) => ["today", "schedule", "library", "ai"].includes(item.id)).map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => onNavigate(id)}
+              aria-current={activePage === id ? "page" : undefined}
+              className={cn(
+                "flex h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm transition-colors",
+                activePage === id
+                  ? "bg-primary font-medium text-primary-foreground shadow-sm"
+                  : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+              )}
+            >
+              <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
+              <span className="flex-1">{label}</span>
+              {activePage === id ? <span className="h-1.5 w-1.5 rounded-full bg-primary-foreground/80" /> : null}
+            </button>
+          ))}
+
+          <p className="mb-2 mt-7 px-3 text-[11px] font-medium uppercase tracking-[0.16em] text-muted-foreground">基础数据与记录</p>
+          {activeNavigation.filter((item) => !["today", "schedule", "library", "ai"].includes(item.id)).map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
@@ -111,7 +142,7 @@ export function AppShell({
           <p className="mb-2 mt-7 px-3 text-[11px] font-medium uppercase tracking-[0.16em] text-muted-foreground">规划中模块</p>
           {futureNavigation.length === 0 ? (
             <p className="px-3 text-[11px] leading-4 text-muted-foreground/80">
-              P0 全部模块已进场；P1 及以后见 docs/任务拆分
+              P0、P1、第二阶段功能均已进场；后续见 docs
             </p>
           ) : (
             futureNavigation.map(({ label, icon: Icon, phase }) => (

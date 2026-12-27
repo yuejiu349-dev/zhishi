@@ -5,8 +5,9 @@ use sha2::{Digest, Sha256};
 pub const INIT_SQL: &str = include_str!("../../../db/v1.2.1/001_init_p0.sql");
 pub const HISTORY_PROTECTION_SQL: &str =
     include_str!("../../../db/v1.2.1/002_v122_history_protection.sql");
-pub const SCHEDULE_TASKS_NOTES_SQL: &str =
-    include_str!("../../../db/v1.2.1/003_schedule_tasks_notes.sql");
+pub const WORKBENCH_SQL: &str =
+    include_str!("../../../db/v1.2.1/003_workbench_schedule_workflow.sql");
+pub const PROFILE_SQL: &str = include_str!("../../../db/v1.2.1/004_profile_multi_teacher.sql");
 
 #[derive(Clone, Copy, Debug)]
 pub struct Migration<'a> {
@@ -28,8 +29,13 @@ pub const CORE_MIGRATIONS: &[Migration<'_>] = &[
     },
     Migration {
         version: 3,
-        name: "003_schedule_tasks_notes",
-        sql: SCHEDULE_TASKS_NOTES_SQL,
+        name: "003_workbench_schedule_workflow",
+        sql: WORKBENCH_SQL,
+    },
+    Migration {
+        version: 4,
+        name: "004_profile_multi_teacher",
+        sql: PROFILE_SQL,
     },
 ];
 
@@ -63,6 +69,10 @@ where
         // 因此无迁移记录时以可验证的结构为准；否则沿用显式版本标记。
         if structural_version == 2 {
             2
+        } else if structural_version == 3 {
+            3
+        } else if structural_version == 4 {
+            4
         } else {
             explicit_version(connection)?.unwrap_or(structural_version)
         }
@@ -88,6 +98,9 @@ where
         return Err(DbError::VersionMismatch(format!(
             "版本记录为 V{current:03}，实际结构为 V{structural_version:03}"
         )));
+    }
+    if current >= 2 && current < 3 && !has_v3_schema(connection)? {
+        // V2 库升级到 V3 前不额外校验结构（V003 只增表和列，结构差异就是缺失本身）。
     }
 
     adopt_missing_records(connection, migrations, current)?;
@@ -196,10 +209,11 @@ fn runner_sql(sql: &str) -> String {
             .iter()
             .any(|prefix| statement.starts_with(prefix))
     });
-    // 只有位于首条 DDL 之前的 BEGIN 才是迁移事务；触发器里的 BEGIN 必须原样保留。
+    // 只有位于首条 DDL 之前的 BEGIN[ IMMEDIATE| DEFERRED| EXCLUSIVE| TRANSACTION] 才是迁移事务；
+    // 触发器体内的 BEGIN 都在 DDL 之后，必须原样保留。
     let transaction_begin = lines
         .iter()
-        .position(|line| normalized(line) == "BEGIN")
+        .position(|line| normalized(line).starts_with("BEGIN"))
         .filter(|begin| first_ddl.is_none_or(|ddl| *begin < ddl));
     let transaction_commit =
         transaction_begin.and_then(|_| lines.iter().rposition(|line| normalized(line) == "COMMIT"));
@@ -358,7 +372,11 @@ fn structural_version(connection: &Connection) -> DbResult<u32> {
     if !table_exists(connection, "app_meta")? {
         return Ok(0);
     }
-    if has_v2_schema(connection)? {
+    if has_v4_schema(connection)? {
+        Ok(4)
+    } else if has_v3_schema(connection)? {
+        Ok(3)
+    } else if has_v2_schema(connection)? {
         Ok(2)
     } else {
         Ok(1)
@@ -370,6 +388,16 @@ fn has_v2_schema(connection: &Connection) -> DbResult<bool> {
         && column_exists(connection, "lessons", "author_teacher_id")?
         && column_exists(connection, "teaching_assignments", "voided_at")?
         && column_exists(connection, "class_management_roles", "voided_at")?)
+}
+
+fn has_v3_schema(connection: &Connection) -> DbResult<bool> {
+    Ok(table_exists(connection, "schedule_occurrences")?
+        && column_exists(connection, "lessons", "is_template")?)
+}
+
+fn has_v4_schema(connection: &Connection) -> DbResult<bool> {
+    Ok(column_exists(connection, "teachers", "password_hash")?
+        && column_exists(connection, "classes", "owner_teacher_id")?)
 }
 
 fn table_exists(connection: &Connection, table: &str) -> DbResult<bool> {

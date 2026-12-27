@@ -104,7 +104,7 @@ pub fn ensure_action(actor: &Actor, act: Action, res: &Resource) -> Result<()>;
 
 | 命令 | 入参 | 返回 | 修订 |
 |---|---|---|---|
-| `lesson_list` | `{scope?, subjectId?, semesterId?, keyword?}` | `LessonDto[]` | **R1** |
+| `lesson_list` | `{scope?, subjectId?, semesterId?, textbookId?, chapterId?, keyword?}` | `LessonDto[]` | **R1**；`textbookId` / `chapterId` 为 P1 追加的可选过滤 |
 | `lesson_create` | `{title, subjectId, scope, chapterId?, semesterId?, teachingAssignmentId?}` | `LessonDto` | **R1/R2** 归属任教可选 |
 | `lesson_save_version` | `{lessonId, content, source}` | `{versionId, versionNo}` | 只追加 |
 | `lesson_version_list` / `lesson_version_get` | `{lessonId}` | `LessonVersionDto[]` | |
@@ -178,6 +178,55 @@ pub fn ensure_action(actor: &Actor, act: Action, res: &Resource) -> Result<()>;
 | `export_all` | NDJSON + CSV + 原始附件 + `schema.json`，**开放格式** |
 | `integrity_check` | `foreign_key_check` + `v_scope_orphans` + 关键表行数 |
 | `undo_last` / `undo_op` | 沿用 |
+
+### 3.10 教材 / 章节树（P1 后端落地，2026-11-26）
+
+不新增表、不改迁移：沿用 001 的 `textbooks` / `chapters` 与 003 的 `textbooks.is_archived`。
+课时 = 章节树的**叶子节点**（`isPeriod=true`），可挂教案、可排课；非叶子节点是单元/章。
+
+| 命令 | 入参 | 返回 | 规则 |
+|---|---|---|---|
+| `textbook_list` | `{subjectId?, includeArchived?}` | `TextbookDto[]` | 默认不含已停用；带 `chapterCount` / `lessonCount` |
+| `textbook_upsert` | `{id?, subjectId, name, edition?, grade?}` | `TextbookDto` | `id` 为空即新建；同学科同名同版本 → `E_CONFLICT` |
+| `textbook_archive` | `{id, archived}` | `TextbookDto` | 停用 ≠ 删除：默认列表不显示、其章节不可增删改，教案引用保持不变 |
+| `chapter_tree` | `{textbookId?, subjectId?, includeArchived?}` | `ChapterNodeDto[]` | 返回根节点数组，子节点在 `children`；不带 `textbookId` 时返回所有教材的根节点 |
+| `chapter_upsert` | `{id?, textbookId?, parentId?, title, seq?, makeRoot?}` | `ChapterNodeDto` | 新建必须带 `textbookId`；同级同名 → `E_CONFLICT`；不能移到自己或自己的子孙下、不能跨教材（`E_VALIDATION`） |
+| `chapter_delete` | `{id}` | `{deleted}` | 只删"无子节点且未关联教案"的节点，否则 `E_CONFLICT` |
+
+返回字段一律 camelCase：`TextbookDto{id, subjectId, subjectName, name, edition, grade, isArchived, chapterCount, lessonCount, createdAt, updatedAt}`；
+`ChapterNodeDto{id, textbookId, parentId, seq, title, isPeriod, lessonCount, children[]}`。
+覆盖测试：`src-tauri/tests/t13-textbook.rs`。
+
+### 3.11 原生文件选择（2026-11-27）
+
+附件页“导入附件”除手填路径外，可直接选择文件。走受控命令，不经 Tauri 插件权限。
+
+| 命令 | 入参 | 返回 | 规则 |
+|---|---|---|---|
+| `dialog_pick_file` | `{title?}` | `{path: string \| null}` | 弹系统“打开文件”对话框；只返回选中的绝对路径，不读写文件；用户取消返回 `path: null`；对话框在独立线程运行，不阻塞界面 |
+
+前端拿到路径后仍调 `attachment_import`。命令总数 85 → 86。
+
+### 3.12 第二阶段补齐（2026-11-27，不新增迁移）
+
+口径：课表里每一行是“某个真实日期的一节课”。固定课程 = `is_recurring = 1` 且同星期同节次的一批实例；没有单独的系列表。周次从学期开始日期所在的那一周算第 1 周。
+
+| 命令 | 入参 | 返回 | 规则 |
+|---|---|---|---|
+| `schedule_series_create` | `{semesterId, weekday(1–7), slot, periods?, weekParity?: all\|odd\|even, fromDate?, toDate?, classId?, subjectId?, lessonId?, startTime?, endTime?, room?, notes?}` | `{affected, skipped, skippedDates[]}` | 按学期逐周展开；`periods` 为连堂节数（1–3）；某天该节次已被占用则跳过并写入 `skippedDates`；全部被占返回 `E_CONFLICT`；日期须落在学期内 |
+| `schedule_series_update` | `{semesterId, weekday, slot, classId?, subjectId?, fromDate?, newWeekday?, newSlot?, classIdNew?, subjectIdNew?, lessonIdNew?, clearLesson?, startTime?, endTime?, room?, notes?}` | `{affected, skipped, skippedDates[]}` | 命中同学期同星期同节次、未上课未停课的实例；`fromDate` 不传 = 从今天起；换到的时段被占的那天跳过；一条都没命中返回 `E_NOT_FOUND` |
+| `schedule_delete` | `{id}` | `{deleted}` | 软删除；已上完或已有课前/课中/课后记录的课返回 `E_CONFLICT` |
+| `schedule_adjustment_list` | `{fromDate?, toDate?, limit?}` | `ScheduleAdjustmentHistoryDto[]` | 调课、换教室、代课、停课、补课的登记记录，含被调整课程当前日期/节次/班级/学科名 |
+| `workflow_lesson_history` | `{lessonId, limit?}` | `WorkflowHistoryDto[]` | 同一份教案的历次实际授课记录（工作流快照，与教案版本分开） |
+| `textbook_delete` | `{id}` | `{deleted}` | 下面还有章节、或被未删除教案引用时返回 `E_CONFLICT` |
+| `lesson_delete` | `{id}` | `{deleted}` | 软删除（`status = archived`）；被未上、未停课的课节引用时返回 `E_CONFLICT`；历史授课记录保留 |
+| `ai_provider_delete` | `{providerId}` | `null` | 先删本机保存的密钥再删配置行；历史调用记录保留 |
+| `attachment_list` | 无 | `AttachmentListDto[]` | 附件库全量：`{id, sha256, fileName, mime?, sizeBytes, createdAt, links[{linkId, linkType, targetId, targetLabel?}]}`；`links` 直接来自 `attachment_links`，与解挂命令共用同一张表 |
+| `dialog_pick_save` | `{title?, fileName?}` | `{path: string \| null}` | 系统“另存为”对话框，只返回目标路径；取消返回 `path: null` |
+
+其他同步改动：`AdminTaskDto` / `AdminTaskUpsertRequest` 增加 `sourceRef`（待办关联的课节 ID，须存在）；`save_lesson_version` 带标题时同步 `lessons.title`；`delete_chapter` 的教案占用检查只看未删除的教案。
+
+覆盖测试：`src-tauri/tests/t14-phase2.rs`。命令总数 86 → 95。
 
 ---
 
@@ -276,79 +325,3 @@ export type CaseExportPreview = {
   warnings: string[];
 };
 ```
-
----
-
-## 附录：本轮集中完善新增命令（2026-11-26）
-
-本附录登记 2026-11-26 集中完善轮新增的 50 个命令（命令总数 62 → 112）。约定与正文一致：
-请求均为 `{ request }` 包裹（无参命令除外），响应为统一信封 `{ ok, data } / { ok:false, error:{code,message,...} }`；
-字段命名 camelCase；错误码沿用正文集合（含 E_AI_UNAVAILABLE / E_AI_GRANT）。
-
-### 课程表 / 授课实例 / 任务 / 随手记（commands/schedule.rs）
-
-| 命令 | 请求要点 | 返回 |
-|---|---|---|
-| schedule_rule_list | semesterId? | ScheduleRule[] |
-| schedule_rule_upsert | teachingAssignmentId, semesterId, weekday(1-7), periodNo, startTime, endTime, room?, defaultLessonId?, defaultChapterId?, note?, id? | ScheduleRule |
-| schedule_rule_delete | id | void（软删；仅移除未被记录过的已生成实例） |
-| schedule_override_list | semesterId?, fromDate?, toDate? | ScheduleOverride[] |
-| schedule_override_create | ruleId?（调/代/停/换教室必填）, teachingAssignmentId?（补/考/活动必填）, semesterId, sessionDate, overrideType(reschedule/substitute/cancelled/makeup/room_change/exam/activity), newDate?, substituteName?, room?, note? | ScheduleOverride |
-| schedule_override_delete | id | void（未被记录过的实例回滚，已记录的保留并解除关联） |
-| session_list_day | date | Session[]（读取时按规则+调整物化） |
-| session_list_range | fromDate, toDate（≤62 天） | Session[] |
-| session_get | id | Session |
-| session_link_lesson | sessionId, lessonId, chapterId? | Session（冻结 lesson_version_id 快照） |
-| session_update_prep | sessionId, prepStatus?, prepNote? | Session（备课完成时同步完成自动备课任务） |
-| session_update_record | sessionId, actualProgress?, unfinished?, reflection?, nextAdjustments?, observations?, homework?, classAdjustments?（空字符串=清空） | Session |
-| session_complete | id | Session（同时完成其自动备课任务） |
-| session_leftovers | id | SessionLeftovers（同班同科上一节已完成实例的进度/未讲完/调整/观察） |
-| session_material_list | id（sessionId） | Material[] |
-| session_material_link / session_material_unlink | sessionId, materialId | Material[]（操作后的实例材料） |
-| material_list | subjectId?, keyword? | Material[]（teaching_materials 本人材料） |
-| material_create | title, kind(doc/slide/video/image/link/experiment/other), attachmentId?, url?, subjectId?, grade?, tags?, note? | Material |
-| work_task_list | status?, category?, date?, includeDone? | WorkTask[]（date 口径：到期≤date 的未完成 + 当日完成 + 无截止未完成） |
-| work_task_today | date | WorkTask[] |
-| work_task_create | category(prep/teaching/classwork/admin_research), title, detail?, source?, sessionId?, classId?, priority?, dueAt? | WorkTask |
-| work_task_update | id, category?, title?, detail?, priority?, dueAt?, status? | WorkTask |
-| work_task_complete | id | WorkTask |
-| work_task_postpone | id, dueAt | WorkTask |
-| work_task_sync_prep | fromDate, toDate | { created, removed }（幂等：唯一索引保证同一实例只生成一条） |
-| quick_note_list | includeFiled?, limit? | QuickNote[] |
-| quick_note_create | content | QuickNote |
-| quick_note_file | noteId, target(work_task/growth_log), category? | QuickNote（单事务归档并回写 filed 留痕） |
-| quick_note_delete | id | void（软删） |
-| today_counts | date | { date, weekday, sessionTotal, prepPending, taskTodo, taskOverdue } |
-
-### 教材 / 章节（commands/library.rs）
-
-| 命令 | 请求要点 | 返回 |
-|---|---|---|
-| textbook_list | subjectId? | Textbook[]（含 chapterCount） |
-| textbook_upsert | id?, subjectId, name, edition?, grade? | Textbook |
-| textbook_delete | id | void（被教案/课程引用时 E_CONFLICT） |
-| chapter_list | textbookId | Chapter[]（扁平、已按层级深度排序，含 depth 与 lessonCount） |
-| chapter_upsert | id?, textbookId, parentId?, title, seq? | Chapter（可改名/改父级） |
-| chapter_delete | id, textbookId | void（被引用或有子章节时 E_CONFLICT） |
-| chapter_move | id, textbookId, direction(up/down) | Chapter（同父级内交换 seq） |
-| textbook_import_preview | textbookId, rawText? / filePath?（txt/csv/md/docx/xlsx） | { rows: [{title, depth}], warnings }（仅解析不落库） |
-| textbook_import_apply | textbookId, rows | Chapter[]（按 depth 重建层级，跳级自动收敛） |
-
-### AI 服务（commands/ai.rs）
-
-| 命令 | 请求要点 | 返回 |
-|---|---|---|
-| ai_provider_list | — | AiProvider[]（仅 hasKey 布尔，永不返回密钥） |
-| ai_provider_save | id?, name, kind(deepseek/openai_compatible), baseUrl, defaultModel, paramsJson?, apiKey?（只写入 KeyStore）, isDefault? | AiProvider |
-| ai_provider_delete | id | void（同步删除本机密钥文件） |
-| ai_provider_test | id | { ok, message, latencyMs?, model? }（GET /models 探活，结果回写 status/lastTestedAt） |
-| ai_chat_preview | providerId?, model?, purpose, messages, containsStudentData | { providerId, providerName, model, payloadJson, payloadHash, containsStudentData }（payloadHash 按发送时的紧凑序列化计算） |
-| ai_chat_send | providerId?, model?, purpose, messages, containsStudentData, grantId? | { requestId, providerId, model, content, tokensIn?, tokensOut? }（涉及学生数据必须持有效一次性授权且哈希一致；全程写 ai_requests） |
-| ai_grant_create | purpose, level?(L0/L1/L2), scopeJson?, payloadHash?, includeNames?, ttlMinutes?(默认 30，5–120) | DataGrant |
-| ai_grant_revoke | id | void |
-
-### 附件（commands/attachment.rs 增补）
-
-| 命令 | 请求要点 | 返回 |
-|---|---|---|
-| attachment_list | — | Attachment[]（库内全部未删除附件；attachment_linked_list 的条目另带 linkId，供 attachment_unlink 精确解挂） |

@@ -2,7 +2,7 @@ use super::*;
 use crate::crypto::{open, seal};
 use crate::services::error::ErrorCode;
 use crate::services::repository::{
-    AttachmentRecord, DatabaseCounts, DatabaseInspection, NewAttachment,
+    AttachmentLinkRow, AttachmentRecord, DatabaseCounts, DatabaseInspection, NewAttachment,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -93,7 +93,6 @@ impl Repository for MockRepository {
 
     fn put_attachment(&self, attachment: &NewAttachment) -> Result<(AttachmentRecord, bool)> {
         let record = AttachmentRecord {
-            link_id: None,
             id: attachment.id.clone(),
             sha256: attachment.sha256.clone(),
             file_name: attachment.file_name.clone(),
@@ -141,6 +140,10 @@ impl Repository for MockRepository {
         _link_type: &str,
         _link_id: &str,
     ) -> Result<Vec<AttachmentRecord>> {
+        Ok(Vec::new())
+    }
+
+    fn attachment_links(&self) -> Result<Vec<AttachmentLinkRow>> {
         Ok(Vec::new())
     }
 

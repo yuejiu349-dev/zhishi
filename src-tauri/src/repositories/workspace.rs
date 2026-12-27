@@ -1,5 +1,4 @@
 use crate::db::{DbError, DbResult};
-use crate::repositories::students::ensure_class_scope;
 use crate::services::contracts::{
     AdminTaskDto, AdminTaskListRequest, AdminTaskTypeDto, AdminTaskUpsertRequest,
     OpenLessonDto, OpenLessonListRequest,
@@ -10,13 +9,29 @@ use crate::services::contracts::{
 use crate::services::random_id;
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 
+/// 数据校验：class 空间必须指向真实存在、未删除的班级档案。
+fn ensure_class_exists(tx: &Connection, class_id: &str) -> DbResult<()> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM classes WHERE id=?1 AND deleted_at IS NULL)",
+        params![class_id],
+        |row| row.get(0),
+    )?;
+    if exists {
+        Ok(())
+    } else {
+        Err(DbError::NotFound(
+            "班级档案不存在，请先在「教师与班级」建立班级".into(),
+        ))
+    }
+}
+
 // ---------- 行政事务 ----------
 
 const TASK_COLUMNS: &str =
     "t.id,t.type_id,t.scope_type,t.scope_id,t.title,t.description,t.due_at,t.remind_at,t.status,
      t.priority,t.assignee_teacher_id,t.related_class_id,t.related_student_id,t.source,
      t.archived_at,t.row_version,t.created_at,t.updated_at,
-     (SELECT name FROM admin_task_types ty WHERE ty.id=t.type_id)";
+     (SELECT name FROM admin_task_types ty WHERE ty.id=t.type_id),t.source_ref";
 
 fn task_row(row: &Row<'_>) -> rusqlite::Result<AdminTaskDto> {
     Ok(AdminTaskDto {
@@ -34,6 +49,7 @@ fn task_row(row: &Row<'_>) -> rusqlite::Result<AdminTaskDto> {
         related_class_id: row.get(11)?,
         related_student_id: row.get(12)?,
         source: row.get(13)?,
+        source_ref: row.get(19)?,
         archived_at: row.get(14)?,
         row_version: row.get(15)?,
         created_at: row.get(16)?,
@@ -137,7 +153,7 @@ pub fn upsert_admin_task(
     if !(1..=3).contains(&request.priority.unwrap_or(2)) {
         return Err(DbError::InvalidInput("优先级必须在 1-3 之间".into()));
     }
-    // 空间准入：class 空间任务需要任教/管理关系
+    // 空间数据校验：class 空间的任务必须指向一个真实存在的班级（是否任教不作限制）。
     let scope_type = request.scope_type.as_deref().unwrap_or("personal");
     let scope_id = request
         .scope_id
@@ -145,7 +161,23 @@ pub fn upsert_admin_task(
         .filter(|v| !v.trim().is_empty())
         .unwrap_or(teacher_id);
     if scope_type == "class" {
-        ensure_class_scope(tx, teacher_id, scope_id, None)?;
+        ensure_class_exists(tx, scope_id)?;
+    }
+    // 关联课节：必须是真实存在、未删除的课节。
+    let source_ref = request
+        .source_ref
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(occurrence_id) = source_ref {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schedule_occurrences WHERE id=?1 AND deleted_at IS NULL)",
+            params![occurrence_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(DbError::NotFound("关联的课程不存在".into()));
+        }
     }
 
     let Some(id) = request.id.as_deref().filter(|v| !v.trim().is_empty()) else {
@@ -153,9 +185,9 @@ pub fn upsert_admin_task(
         tx.execute(
             "INSERT INTO admin_tasks
                (id,type_id,scope_type,scope_id,created_by,title,description,due_at,remind_at,
-                status,priority,assignee_teacher_id,related_class_id,related_student_id,source,
+                status,priority,assignee_teacher_id,related_class_id,related_student_id,source,source_ref,
                 row_version,created_at,updated_at,deleted_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,'manual',1,?15,?15,NULL)",
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,'manual',?15,1,?16,?16,NULL)",
             params![
                 new_id,
                 request.type_id,
@@ -171,6 +203,7 @@ pub fn upsert_admin_task(
                 request.assignee_teacher_id.as_deref().filter(|v| !v.trim().is_empty()),
                 request.related_class_id.as_deref().filter(|v| !v.trim().is_empty()),
                 request.related_student_id.as_deref().filter(|v| !v.trim().is_empty()),
+                source_ref,
                 now
             ],
         )?;
@@ -195,6 +228,7 @@ pub fn upsert_admin_task(
         "UPDATE admin_tasks
             SET type_id=?2, title=?3, description=?4, due_at=?5, remind_at=?6, status=?7,
                 priority=?8, assignee_teacher_id=?9, related_class_id=?10, related_student_id=?11,
+                source_ref=COALESCE(?14,source_ref),
                 updated_at=?12, row_version=row_version+1
           WHERE id=?1 AND created_by=?13 AND deleted_at IS NULL",
         params![
@@ -210,7 +244,8 @@ pub fn upsert_admin_task(
             request.related_class_id.as_deref().filter(|v| !v.trim().is_empty()),
             request.related_student_id.as_deref().filter(|v| !v.trim().is_empty()),
             now,
-            teacher_id
+            teacher_id,
+            source_ref
         ],
     )?;
     if changed != 1 {
@@ -296,33 +331,28 @@ fn open_lesson_row(row: &Row<'_>) -> rusqlite::Result<OpenLessonDto> {
     })
 }
 
+/// 公开课工作台列表。
+///
+/// 知师 V1 是单一教师的本地个人工作站，本机数据全部归当前教师所有，
+/// 因此不再按任教关系 / 班级管理角色过滤可见性；`teacher_id` 保留形参以兼容
+/// 既有调用方，但不参与过滤。
 pub fn list_open_lessons(
     connection: &Connection,
-    teacher_id: &str,
+    _teacher_id: &str,
     request: &OpenLessonListRequest,
 ) -> DbResult<Vec<OpenLessonDto>> {
     let mut statement = connection.prepare(&format!(
         "SELECT {OPEN_LESSON_COLUMNS}
            FROM open_lessons o
           WHERE o.deleted_at IS NULL
-            AND (o.author_teacher_id=?1
-                 OR o.scope_type='school'
-                 OR (o.scope_type='class' AND (
-                       EXISTS(SELECT 1 FROM teaching_assignments ta
-                               WHERE ta.class_id=o.scope_id AND ta.teacher_id=?1
-                                 AND ta.status<>'ended' AND ta.voided_at IS NULL)
-                    OR EXISTS(SELECT 1 FROM class_management_roles cmr
-                               WHERE cmr.class_id=o.scope_id AND cmr.teacher_id=?1
-                                 AND cmr.status<>'ended' AND cmr.voided_at IS NULL))))
-            AND (?2 IS NULL OR o.status=?2)
-            AND (?3 IS NULL OR o.subject_id=?3)
-            AND (?4 IS NULL OR o.title LIKE '%'||?4||'%')
+            AND (?1 IS NULL OR o.status=?1)
+            AND (?2 IS NULL OR o.subject_id=?2)
+            AND (?3 IS NULL OR o.title LIKE '%'||?3||'%')
           ORDER BY o.updated_at DESC
           LIMIT 500"
     ))?;
     let rows = statement.query_map(
         params![
-            teacher_id,
             request.status.as_deref().filter(|v| !v.trim().is_empty()),
             request.subject_id.as_deref().filter(|v| !v.trim().is_empty()),
             request.keyword.as_deref().map(str::trim).filter(|v| !v.is_empty()),
@@ -351,7 +381,7 @@ pub fn upsert_open_lesson(
         .filter(|v| !v.trim().is_empty())
         .unwrap_or(teacher_id);
     if scope_type == "class" {
-        ensure_class_scope(tx, teacher_id, scope_id, None)?;
+        ensure_class_exists(tx, scope_id)?;
     }
     if let Some(class_id) = request.class_id.as_deref().filter(|v| !v.trim().is_empty()) {
         let class_exists: bool = tx.query_row(

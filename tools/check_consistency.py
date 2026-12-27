@@ -15,14 +15,14 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SQL = os.path.join(ROOT, "db", "v1.2.1", "001_init_p0.sql")
-SQL003 = os.path.join(ROOT, "db", "v1.2.1", "003_schedule_tasks_notes.sql")
+V003 = os.path.join(ROOT, "db", "v1.2.1", "003_workbench_schedule_workflow.sql")
 PREVIEW = os.path.join(ROOT, "db", "v1.2.1", "preview_p1_p2.sql")
 ER = os.path.join(ROOT, "db", "v1.2.1", "er.mmd")
 API = os.path.join(ROOT, "docs", "api-contract-v1.2.1.md")
 TASKS = os.path.join(ROOT, "docs", "P0-P1-P2-任务拆分-v1.2.1.md")
 ZSCASE = os.path.join(ROOT, "docs", "zscase-manifest.example.json")
 
-for f in (SQL, SQL003, PREVIEW, ER, API, TASKS, ZSCASE):
+for f in (SQL, V003, PREVIEW, ER, API, TASKS, ZSCASE):
     if not os.path.isfile(f):
         print("MISSING FILE:", f)
         sys.exit(2)
@@ -56,10 +56,11 @@ if os.path.exists(db):
 con = sqlite3.connect(db)
 try:
     con.executescript(sql_text)
-    # 当前完整结构 = 001（含集成 002）+ 003；ER 与表集合按完整结构比对
-    con.executescript(read(SQL003))
+    # V003 附加结构：新表/新列不进入 001（001 已冻结），但 C2 表集合必须与 ER 一致。
+    # 003 自带 BEGIN IMMEDIATE/COMMIT 外壳，executescript 可直接执行。
+    con.executescript(read(V003))
 except Exception as e:  # noqa: BLE001
-    add(False, "C0", "P0 建表脚本可执行", str(e)[:200])
+    add(False, "C0", "P0+V003 建表脚本可执行", str(e)[:200])
     print("FATAL: 建表失败，后续检查无意义")
     print(e)
     sys.exit(1)
@@ -87,7 +88,7 @@ add(not fk_bad, "C1", "所有外键目标表存在", "; ".join(fk_bad) or "无�
 er_entities = set(re.findall(r"^\s{2}([a-z_][a-z0-9_]*)\s*\{", er_text, re.M))
 missing_in_er = sorted(tables - er_entities)
 extra_in_er = sorted(er_entities - tables)
-add(not missing_in_er, "C2a", "SQL 每张表在 ER 中都有实体块", diff_detail(missing_in_er, "51 表全覆盖"))
+add(not missing_in_er, "C2a", "SQL 每张表在 ER 中都有实体块", diff_detail(missing_in_er, "56 表全覆盖"))
 add(not extra_in_er, "C2b", "ER 里没有 SQL 不存在的实体", diff_detail(extra_in_er, "无多余实体"))
 
 # ---------- 4. ER 关系线两端实体都存在 ----------

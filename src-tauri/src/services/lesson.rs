@@ -1,6 +1,7 @@
 use crate::repositories::core::LocalRepository;
 use crate::services::contracts::{
-    LessonCreateRequest, LessonDto, LessonListRequest, LessonSaveVersionRequest,
+    LessonCreateRequest, LessonDeleteDto, LessonDeleteRequest, LessonDto, LessonListRequest,
+    LessonSaveVersionRequest,
     LessonSetCurrentVersionRequest, LessonTemplateDto, LessonVersionDto, LessonVersionSavedDto,
 };
 use crate::services::error::{CoreError, Result};
@@ -111,6 +112,19 @@ impl LessonService {
     /// T3-4：模板列表；首次调用幂等种入两套内置模板。
     pub fn templates(&self) -> Result<Vec<LessonTemplateDto>> {
         self.repository.list_lesson_templates()
+    }
+
+    /// 第二阶段：删除教案（软删除）。仍被未上课节引用时由仓库拒绝。
+    pub fn delete(&self, request: LessonDeleteRequest) -> Result<LessonDeleteDto> {
+        let teacher_id = self.current_teacher_id()?;
+        let id = request.id.trim();
+        if id.is_empty() {
+            return Err(CoreError::validation("教案 ID 不能为空"));
+        }
+        let deleted = self
+            .repository
+            .delete_lesson(&teacher_id, id, request.force.unwrap_or(false))?;
+        Ok(LessonDeleteDto { deleted })
     }
 
     fn current_teacher_id(&self) -> Result<String> {

@@ -17,7 +17,6 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
-import { AiSettings } from "./ai-settings";
 import { useAppInfo } from "./use-app-info";
 
 export function SystemPage() {
@@ -175,8 +174,6 @@ export function SystemPage() {
           description="非法输入、越权和损坏必须明确报错，绝不以静默失败换取表面流畅。"
         />
       </section>
-
-      <AiSettings />
 
       <footer className="mt-7 flex items-center justify-between text-[11px] text-muted-foreground">
         <span>知师 ZHISHI · 本地优先的教师个人工作站</span>

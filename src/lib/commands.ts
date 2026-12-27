@@ -4,17 +4,26 @@ import type {
   AdminTask,
   AdminTaskType,
   AdminTaskUpsertInput,
+  AiChatMessage,
+  AiChatReply,
+  AiProvider,
+  AiProviderUpsertInput,
+  AiTestResult,
   AppInfo,
   Attachment,
+  AttachmentLibraryItem,
   AuditEntry,
   BackupHealth,
   BackupRecord,
+  ChapterNode,
+  ChapterUpsertInput,
   ClassRole,
   ClassRoleCreateInput,
   ClassRoleUpdateInput,
   ClassRoom,
   CommandEnvelope,
   ErrorCode,
+  FilePickResult,
   GrowthLog,
   IntegrityReport,
   Lesson,
@@ -23,12 +32,25 @@ import type {
   LessonTemplate,
   LessonVersion,
   LessonVersionSaved,
+  LessonWorkflow,
   OpenLesson,
   OpenLessonMaterial,
   OpenLessonObservation,
   OpenLessonReflection,
   OpenLessonUpsertInput,
+  QuickNote,
+  QuickNoteListInput,
+  QuickNoteUpsertInput,
   RestorePlan,
+  ScheduleAdjustment,
+  ScheduleAdjustmentHistory,
+  ScheduleAdjustmentInput,
+  ScheduleBulkResult,
+  ScheduleListInput,
+  ScheduleOccurrence,
+  ScheduleSeriesCreateInput,
+  ScheduleSeriesUpdateInput,
+  ScheduleUpsertInput,
   School,
   Semester,
   Student,
@@ -41,32 +63,11 @@ import type {
   TeachingAssignment,
   TeachingAssignmentCreateInput,
   TeachingAssignmentUpdateInput,
-  AiChatMessage,
-  AiChatPreview,
-  AiChatResult,
-  AiProvider,
-  AiProviderSaveInput,
-  AiProviderTest,
-  Chapter,
-  ChapterUpsertInput,
-  ClassSession,
-  DataGrant,
-  ImportChapterRow,
-  MaterialCreateInput,
-  QuickNote,
-  ScheduleOverride,
-  ScheduleOverrideCreateInput,
-  ScheduleRule,
-  ScheduleRuleUpsertInput,
-  SessionLeftovers,
-  TeachingMaterial,
   Textbook,
-  TextbookImportPreview,
   TextbookUpsertInput,
-  TodayCounts,
-  WorkTask,
-  WorkTaskCreateInput,
-  WorkTaskUpdateInput,
+  TodayOverview,
+  WorkflowHistory,
+  WorkflowUpsertInput,
   Workspace,
 } from "@/types/contracts";
 
@@ -89,18 +90,43 @@ const KNOWN_ERROR_CODES = new Set<ErrorCode>([
   "E_INTERNAL",
 ]);
 
+/** 本地核心给教师看的风险说明：操作可以做，但会波及其他数据，需要教师确认。 */
+export type RiskNotice = {
+  summary: string;
+  impact: string[];
+  reversible: boolean;
+  advice: string;
+};
+
 export class CoreCommandError extends Error {
   readonly code: ErrorCode;
   readonly hint?: string;
   readonly detail?: unknown;
+  readonly risk?: RiskNotice;
 
-  constructor(code: ErrorCode, message: string, hint?: string, detail?: unknown) {
+  constructor(code: ErrorCode, message: string, hint?: string, detail?: unknown, risk?: RiskNotice) {
     super(message);
     this.name = "CoreCommandError";
     this.code = code;
     this.hint = hint;
     this.detail = detail;
+    this.risk = risk;
   }
+}
+
+function readRisk(value: unknown): RiskNotice | undefined {
+  if (!isRecord(value) || typeof value.summary !== "string" || !Array.isArray(value.impact)) return undefined;
+  return {
+    summary: value.summary,
+    impact: value.impact.filter((item): item is string => typeof item === "string"),
+    reversible: value.reversible === true,
+    advice: typeof value.advice === "string" ? value.advice : "",
+  };
+}
+
+/** 从异常里取出风险说明；不是风险类错误时返回 null。 */
+export function riskOf(cause: unknown): RiskNotice | null {
+  return cause instanceof CoreCommandError && cause.risk ? cause.risk : null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -122,6 +148,7 @@ function normalizeThrownError(error: unknown): CoreCommandError {
       typeof error.error.message === "string" ? error.error.message : "本地核心执行失败",
       typeof error.error.hint === "string" ? error.error.hint : undefined,
       error.error.detail,
+      readRisk(error.error.risk),
     );
   }
 
@@ -161,6 +188,7 @@ export async function invokeCommand<T>(
       typeof failure.error.message === "string" ? failure.error.message : "本地核心执行失败",
       typeof failure.error.hint === "string" ? failure.error.hint : undefined,
       failure.error.detail,
+      readRisk(failure.error.risk),
     );
   }
 
@@ -236,10 +264,27 @@ export const core = {
     scopeId?: string;
     subjectId?: string;
     semesterId?: string;
+    textbookId?: string;
+    chapterId?: string;
     keyword?: string;
   } = {}) => invokeCommand<Lesson[]>("lesson_list", { request }),
   lessonCreate: (request: LessonCreateInput) =>
     invokeCommand<Lesson>("lesson_create", { request }),
+  textbookList: (request: { subjectId?: string; includeArchived?: boolean } = {}) =>
+    invokeCommand<Textbook[]>("textbook_list", { request }),
+  textbookUpsert: (request: TextbookUpsertInput) =>
+    invokeCommand<Textbook>("textbook_upsert", { request }),
+  textbookArchive: (id: string, archived: boolean) =>
+    invokeCommand<Textbook>("textbook_archive", { request: { id, archived } }),
+  chapterTree: (request: {
+    textbookId?: string;
+    subjectId?: string;
+    includeArchived?: boolean;
+  } = {}) => invokeCommand<ChapterNode[]>("chapter_tree", { request }),
+  chapterUpsert: (request: ChapterUpsertInput) =>
+    invokeCommand<ChapterNode>("chapter_upsert", { request }),
+  chapterDelete: (id: string, force = false) =>
+    invokeCommand<{ deleted: number }>("chapter_delete", { request: { id, force } }),
   lessonSaveVersion: (request: LessonSaveVersionInput) =>
     invokeCommand<LessonVersionSaved>("lesson_save_version", { request }),
   lessonVersionList: (lessonId: string) =>
@@ -257,6 +302,9 @@ export const core = {
       "attachment_export",
       { request: { attachmentId, targetPath } },
     ),
+  /** 弹出系统“打开文件”对话框，只返回选中的路径；用户取消时 path 为 null。 */
+  dialogPickFile: (title?: string) =>
+    invokeCommand<FilePickResult>("dialog_pick_file", { request: { title } }),
   attachmentLink: (attachmentId: string, linkType: string, linkId: string) =>
     invokeCommand<{ linkId: string }>("attachment_link", {
       request: { attachmentId, linkType, linkId },
@@ -267,7 +315,6 @@ export const core = {
     invokeCommand<Attachment[]>("attachment_linked_list", {
       request: { linkType, linkId },
     }),
-  attachmentList: () => invokeCommand<Attachment[]>("attachment_list"),
   backupCreate: (kind: "auto" | "manual" | "external", targetDir?: string, password?: string) =>
     invokeCommand<{ backupId: string; path: string; verified: boolean }>("backup_create", {
       request: { kind, targetDir, password },
@@ -289,137 +336,6 @@ export const core = {
   integrityCheck: () => invokeCommand<IntegrityReport>("integrity_check"),
   auditList: (limit?: number) =>
     invokeCommand<AuditEntry[]>("audit_list", { request: { limit } }),
-  // ---- 本轮集中完善：课程表 / 授课实例 / 任务 / 随手记 ----
-  scheduleRuleList: (request: { semesterId?: string } = {}) =>
-    invokeCommand<ScheduleRule[]>("schedule_rule_list", { request }),
-  scheduleRuleUpsert: (request: ScheduleRuleUpsertInput) =>
-    invokeCommand<ScheduleRule>("schedule_rule_upsert", { request }),
-  scheduleRuleDelete: (id: string) =>
-    invokeCommand<void>("schedule_rule_delete", { request: { id } }),
-  scheduleOverrideList: (request: { semesterId?: string; fromDate?: string; toDate?: string } = {}) =>
-    invokeCommand<ScheduleOverride[]>("schedule_override_list", { request }),
-  scheduleOverrideCreate: (request: ScheduleOverrideCreateInput) =>
-    invokeCommand<ScheduleOverride>("schedule_override_create", { request }),
-  scheduleOverrideDelete: (id: string) =>
-    invokeCommand<void>("schedule_override_delete", { request: { id } }),
-  sessionListDay: (date: string) =>
-    invokeCommand<ClassSession[]>("session_list_day", { request: { date } }),
-  sessionListRange: (fromDate: string, toDate: string) =>
-    invokeCommand<ClassSession[]>("session_list_range", { request: { fromDate, toDate } }),
-  sessionGet: (id: string) =>
-    invokeCommand<ClassSession>("session_get", { request: { id } }),
-  sessionLinkLesson: (sessionId: string, lessonId: string, chapterId?: string) =>
-    invokeCommand<ClassSession>("session_link_lesson", {
-      request: { sessionId, lessonId, chapterId },
-    }),
-  sessionUpdatePrep: (request: { sessionId: string; prepStatus?: string; prepNote?: string }) =>
-    invokeCommand<ClassSession>("session_update_prep", { request }),
-  sessionUpdateRecord: (request: {
-    sessionId: string;
-    actualProgress?: string;
-    unfinished?: string;
-    reflection?: string;
-    nextAdjustments?: string;
-    observations?: string;
-    homework?: string;
-    classAdjustments?: string;
-  }) => invokeCommand<ClassSession>("session_update_record", { request }),
-  sessionComplete: (id: string) =>
-    invokeCommand<ClassSession>("session_complete", { request: { id } }),
-  sessionLeftovers: (id: string) =>
-    invokeCommand<SessionLeftovers>("session_leftovers", { request: { id } }),
-  sessionMaterialList: (sessionId: string) =>
-    invokeCommand<TeachingMaterial[]>("session_material_list", { request: { id: sessionId } }),
-  sessionMaterialLink: (sessionId: string, materialId: string) =>
-    invokeCommand<TeachingMaterial[]>("session_material_link", {
-      request: { sessionId, materialId },
-    }),
-  sessionMaterialUnlink: (sessionId: string, materialId: string) =>
-    invokeCommand<TeachingMaterial[]>("session_material_unlink", {
-      request: { sessionId, materialId },
-    }),
-  materialList: (request: { subjectId?: string; keyword?: string } = {}) =>
-    invokeCommand<TeachingMaterial[]>("material_list", { request }),
-  materialCreate: (request: MaterialCreateInput) =>
-    invokeCommand<TeachingMaterial>("material_create", { request }),
-  workTaskList: (request: { status?: string; category?: string; date?: string; includeDone?: boolean } = {}) =>
-    invokeCommand<WorkTask[]>("work_task_list", { request }),
-  workTaskToday: (date: string) =>
-    invokeCommand<WorkTask[]>("work_task_today", { request: { date } }),
-  workTaskCreate: (request: WorkTaskCreateInput) =>
-    invokeCommand<WorkTask>("work_task_create", { request }),
-  workTaskUpdate: (request: WorkTaskUpdateInput) =>
-    invokeCommand<WorkTask>("work_task_update", { request }),
-  workTaskComplete: (id: string) =>
-    invokeCommand<WorkTask>("work_task_complete", { request: { id } }),
-  workTaskPostpone: (id: string, dueAt: string) =>
-    invokeCommand<WorkTask>("work_task_postpone", { request: { id, dueAt } }),
-  workTaskSyncPrep: (fromDate: string, toDate: string) =>
-    invokeCommand<{ created: number; removed: number }>("work_task_sync_prep", {
-      request: { fromDate, toDate },
-    }),
-  quickNoteList: (request: { includeFiled?: boolean; limit?: number } = {}) =>
-    invokeCommand<QuickNote[]>("quick_note_list", { request }),
-  quickNoteCreate: (content: string) =>
-    invokeCommand<QuickNote>("quick_note_create", { request: { content } }),
-  quickNoteFile: (noteId: string, target: "work_task" | "growth_log", category?: string) =>
-    invokeCommand<QuickNote>("quick_note_file", { request: { noteId, target, category } }),
-  quickNoteDelete: (id: string) =>
-    invokeCommand<void>("quick_note_delete", { request: { id } }),
-  todayCounts: (date: string) =>
-    invokeCommand<TodayCounts>("today_counts", { request: { date } }),
-  // ---- 教材 / 章节 ----
-  textbookList: (subjectId?: string) =>
-    invokeCommand<Textbook[]>("textbook_list", { request: { subjectId } }),
-  textbookUpsert: (request: TextbookUpsertInput) =>
-    invokeCommand<Textbook>("textbook_upsert", { request }),
-  textbookDelete: (id: string) =>
-    invokeCommand<void>("textbook_delete", { request: { id } }),
-  chapterList: (textbookId: string) =>
-    invokeCommand<Chapter[]>("chapter_list", { request: { textbookId } }),
-  chapterUpsert: (request: ChapterUpsertInput) =>
-    invokeCommand<Chapter>("chapter_upsert", { request }),
-  chapterDelete: (id: string, textbookId: string) =>
-    invokeCommand<void>("chapter_delete", { request: { id, textbookId } }),
-  chapterMove: (id: string, textbookId: string, direction: "up" | "down") =>
-    invokeCommand<Chapter>("chapter_move", { request: { id, textbookId, direction } }),
-  textbookImportPreview: (request: { textbookId: string; rawText?: string; filePath?: string }) =>
-    invokeCommand<TextbookImportPreview>("textbook_import_preview", { request }),
-  textbookImportApply: (textbookId: string, rows: ImportChapterRow[]) =>
-    invokeCommand<Chapter[]>("textbook_import_apply", { request: { textbookId, rows } }),
-  // ---- AI 服务 ----
-  aiProviderList: () => invokeCommand<AiProvider[]>("ai_provider_list"),
-  aiProviderSave: (request: AiProviderSaveInput) =>
-    invokeCommand<AiProvider>("ai_provider_save", { request }),
-  aiProviderDelete: (id: string) =>
-    invokeCommand<void>("ai_provider_delete", { request: { id } }),
-  aiProviderTest: (id: string) =>
-    invokeCommand<AiProviderTest>("ai_provider_test", { request: { id } }),
-  aiChatPreview: (request: {
-    providerId?: string;
-    model?: string;
-    purpose: string;
-    messages: AiChatMessage[];
-    containsStudentData: boolean;
-  }) => invokeCommand<AiChatPreview>("ai_chat_preview", { request }),
-  aiChatSend: (request: {
-    providerId?: string;
-    model?: string;
-    messages: AiChatMessage[];
-    containsStudentData: boolean;
-    grantId?: string;
-    purpose: string;
-  }) => invokeCommand<AiChatResult>("ai_chat_send", { request }),
-  aiGrantCreate: (request: {
-    purpose: string;
-    level?: string;
-    scopeJson?: string;
-    payloadHash?: string;
-    includeNames?: boolean;
-    ttlMinutes?: number;
-  }) => invokeCommand<DataGrant>("ai_grant_create", { request }),
-  aiGrantRevoke: (id: string) =>
-    invokeCommand<void>("ai_grant_revoke", { request: { id } }),
   lessonTemplateList: () => invokeCommand<LessonTemplate[]>("lesson_template_list"),
   adminTypeList: () => invokeCommand<AdminTaskType[]>("admin_type_list"),
   adminTaskList: (request: { status?: string; typeId?: string; classId?: string; includeArchived?: boolean } = {}) =>
@@ -459,6 +375,76 @@ export const core = {
     invokeCommand<GrowthLog[]>("growth_log_list", { request: { limit } }),
   growthLogAdd: (kind: string, title: string, detail?: unknown) =>
     invokeCommand<GrowthLog>("growth_log_add", { request: { kind, title, detail } }),
+  // ---- 今日工作台 ----
+  todayOverview: () => invokeCommand<TodayOverview>("today_overview"),
+  scheduleList: (request: ScheduleListInput = {}) =>
+    invokeCommand<ScheduleOccurrence[]>("schedule_list", { request }),
+  scheduleUpsert: (request: ScheduleUpsertInput) =>
+    invokeCommand<ScheduleOccurrence>("schedule_upsert", { request }),
+  scheduleAdjust: (request: ScheduleAdjustmentInput) =>
+    invokeCommand<ScheduleAdjustment>("schedule_adjust", { request }),
+  quickNoteList: (request: QuickNoteListInput = {}) =>
+    invokeCommand<QuickNote[]>("quick_note_list", { request }),
+  quickNoteSave: (request: QuickNoteUpsertInput) =>
+    invokeCommand<QuickNote>("quick_note_save", { request }),
+  /** 把收件箱里的随手记归类；归类为 todo/teaching 时可挂到课节或任务上。 */
+  quickNoteCategorize: (
+    id: string,
+    category: QuickNoteUpsertInput["category"] & string,
+    links: { lessonId?: string; taskId?: string } = {},
+  ) => invokeCommand<QuickNote>("quick_note_categorize", { request: { id, category, ...links } }),
+  /** 某个课节的全部工作流记录（各阶段、各版本）。 */
+  workflowList: (occurrenceId: string) =>
+    invokeCommand<LessonWorkflow[]>("workflow_list", { request: { occurrenceId } }),
+  /** 上一次已做课后整理的课节的课后记录，用于把遗留内容带到这节课。 */
+  workflowPrevious: (occurrenceId: string) =>
+    invokeCommand<LessonWorkflow | null>("workflow_previous", { request: { occurrenceId } }),
+  workflowSave: (request: WorkflowUpsertInput) =>
+    invokeCommand<LessonWorkflow>("workflow_save", { request }),
+  // ---- 第二阶段 ----
+  /** 新增固定课程：整学期展开；全部时段被占用时返回 E_CONFLICT。 */
+  scheduleSeriesCreate: (request: ScheduleSeriesCreateInput) =>
+    invokeCommand<ScheduleBulkResult>("schedule_series_create", { request }),
+  /** 修改整个学期的固定课程；一行都改不动时返回 E_NOT_FOUND。 */
+  scheduleSeriesUpdate: (request: ScheduleSeriesUpdateInput) =>
+    invokeCommand<ScheduleBulkResult>("schedule_series_update", { request }),
+  /** 删除课节（软删除）。已完成或已有课前/课中记录的先返回带风险说明的 E_CONFLICT，确认后带 force 重试。 */
+  scheduleDelete: (id: string, force = false) =>
+    invokeCommand<{ deleted: number }>("schedule_delete", { request: { id, force } }),
+  scheduleAdjustmentList: (request: { fromDate?: string; toDate?: string; limit?: number } = {}) =>
+    invokeCommand<ScheduleAdjustmentHistory[]>("schedule_adjustment_list", { request }),
+  /** 同一份教案的历次授课记录。 */
+  workflowLessonHistory: (lessonId: string, limit?: number) =>
+    invokeCommand<WorkflowHistory[]>("workflow_lesson_history", { request: { lessonId, limit } }),
+  textbookDelete: (id: string, force = false) =>
+    invokeCommand<{ deleted: number }>("textbook_delete", { request: { id, force } }),
+  lessonDelete: (id: string, force = false) =>
+    invokeCommand<{ deleted: number }>("lesson_delete", { request: { id, force } }),
+  attachmentList: () => invokeCommand<AttachmentLibraryItem[]>("attachment_list"),
+  /** 弹出系统“另存为”对话框，只返回目标路径；用户取消时 path 为 null。 */
+  dialogPickSave: (title?: string, fileName?: string) =>
+    invokeCommand<FilePickResult>("dialog_pick_save", { request: { title, fileName } }),
+  // ---- AI ----
+  aiProviderList: () => invokeCommand<AiProvider[]>("ai_provider_list"),
+  aiProviderUpsert: (request: AiProviderUpsertInput) =>
+    invokeCommand<AiProvider>("ai_provider_upsert", { request }),
+  aiProviderDelete: (providerId: string) =>
+    invokeCommand<void>("ai_provider_delete", { request: { providerId } }),
+  aiProviderTest: (providerId: string) =>
+    invokeCommand<AiTestResult>("ai_provider_test", { request: { providerId } }),
+  aiKeySet: (providerId: string, apiKey: string) =>
+    invokeCommand<void>("ai_key_set", { request: { providerId, apiKey } }),
+  aiKeyRemove: (providerId: string) =>
+    invokeCommand<void>("ai_key_remove", { request: { providerId } }),
+  /** 统一 chat 入口：调用前必须先让教师看到将要发送的全部内容并确认。 */
+  aiChat: (request: {
+    providerId: string;
+    purpose: string;
+    model?: string;
+    messages: AiChatMessage[];
+    temperature?: number;
+    maxTokens?: number;
+  }) => invokeCommand<AiChatReply>("ai_chat", { request }),
 };
 
 export function isAppInfo(value: unknown): value is AppInfo {

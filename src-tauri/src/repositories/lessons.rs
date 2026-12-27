@@ -1,5 +1,4 @@
-use crate::db::{DbError, DbResult};
-use crate::repositories::students::ensure_class_scope;
+use crate::db::{DbError, DbResult, RiskInfo};
 use crate::services::contracts::{
     LessonCreateRequest, LessonDto, LessonListRequest, LessonSaveVersionRequest, LessonTemplateDto,
     LessonVersionDto, AuditLogDto,
@@ -60,17 +59,39 @@ fn lesson_by_id(connection: &Connection, id: &str) -> DbResult<LessonDto> {
         })
 }
 
-/// R1 空间准入：personal 必须是本人；class 复用任教/管理关系检查；school 必须存在。
+/// 教案所属空间的数据校验：personal 必须是本人；class / school 必须真实存在。
+/// 教师是否在这个班任教、是不是班主任，不影响把教案放进这个班的空间。
 pub fn ensure_lesson_space(
     connection: &Connection,
     teacher_id: &str,
     scope_type: &str,
     scope_id: &str,
-    semester_id: Option<&str>,
+    _semester_id: Option<&str>,
 ) -> DbResult<()> {
     match scope_type {
-        "personal" => Ok(()),
-        "class" => ensure_class_scope(connection, teacher_id, scope_id, semester_id),
+        "personal" => {
+            if scope_id == teacher_id {
+                Ok(())
+            } else {
+                Err(DbError::InvalidInput(
+                    "个人空间的教案只能归属当前教师".into(),
+                ))
+            }
+        }
+        "class" => {
+            let exists: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM classes WHERE id=?1 AND deleted_at IS NULL)",
+                params![scope_id],
+                |row| row.get(0),
+            )?;
+            if exists {
+                Ok(())
+            } else {
+                Err(DbError::NotFound(
+                    "班级档案不存在，请先在「教师与班级」建立班级".into(),
+                ))
+            }
+        }
         "school" => {
             let exists: bool = connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM schools WHERE id=?1)",
@@ -89,30 +110,14 @@ pub fn ensure_lesson_space(
     }
 }
 
-fn readable_lesson(connection: &Connection, teacher_id: &str, lesson_id: &str) -> DbResult<LessonDto> {
-    let lesson = lesson_by_id(connection, lesson_id)?;
-    let visible = if lesson.author_teacher_id == teacher_id {
-        true
-    } else if lesson.scope_type == "school" {
-        true
-    } else if lesson.scope_type == "class" {
-        ensure_class_scope(connection, teacher_id, &lesson.scope_id, lesson.semester_id.as_deref())
-            .is_ok()
-    } else {
-        false
-    };
-    if visible {
-        Ok(lesson)
-    } else {
-        Err(DbError::ScopeDenied(
-            "该教案属于其他教师的个人空间，当前教师不可见".into(),
-        ))
-    }
+/// 单教师本地工作站：本机教案库里的教案当前教师都可以读。
+fn readable_lesson(connection: &Connection, _teacher_id: &str, lesson_id: &str) -> DbResult<LessonDto> {
+    lesson_by_id(connection, lesson_id)
 }
 
 pub fn list_lessons(
     connection: &Connection,
-    teacher_id: &str,
+    _teacher_id: &str,
     request: &LessonListRequest,
 ) -> DbResult<Vec<LessonDto>> {
     let keyword_pattern = request
@@ -125,31 +130,25 @@ pub fn list_lessons(
         "SELECT {LESSON_COLUMNS}
            FROM lessons l
           WHERE l.deleted_at IS NULL
-            AND (l.author_teacher_id=?1
-                 OR l.scope_type='school'
-                 OR (l.scope_type='class' AND (
-                       EXISTS(SELECT 1 FROM teaching_assignments ta
-                               WHERE ta.class_id=l.scope_id AND ta.teacher_id=?1
-                                 AND ta.status<>'ended' AND ta.voided_at IS NULL)
-                    OR EXISTS(SELECT 1 FROM class_management_roles cmr
-                               WHERE cmr.class_id=l.scope_id AND cmr.teacher_id=?1
-                                 AND cmr.status<>'ended' AND cmr.voided_at IS NULL))))
-            AND (?2 IS NULL OR l.scope_type=?2)
-            AND (?3 IS NULL OR l.scope_id=?3)
-            AND (?4 IS NULL OR l.subject_id=?4)
-            AND (?5 IS NULL OR l.semester_id=?5)
-            AND (?6 IS NULL OR l.title LIKE ?6)
+            AND (?1 IS NULL OR l.scope_type=?1)
+            AND (?2 IS NULL OR l.scope_id=?2)
+            AND (?3 IS NULL OR l.subject_id=?3)
+            AND (?4 IS NULL OR l.semester_id=?4)
+            AND (?5 IS NULL OR l.title LIKE ?5)
+            AND (?6 IS NULL OR l.textbook_id=?6)
+            AND (?7 IS NULL OR l.chapter_id=?7)
           ORDER BY l.updated_at DESC, l.id
           LIMIT 500"
     ))?;
     let rows = statement.query_map(
         params![
-            teacher_id,
             request.scope_type.as_deref().filter(|v| !v.trim().is_empty()),
             request.scope_id.as_deref().filter(|v| !v.trim().is_empty()),
             request.subject_id.as_deref().filter(|v| !v.trim().is_empty()),
             request.semester_id.as_deref().filter(|v| !v.trim().is_empty()),
-            keyword_pattern
+            keyword_pattern,
+            request.textbook_id.as_deref().filter(|v| !v.trim().is_empty()),
+            request.chapter_id.as_deref().filter(|v| !v.trim().is_empty())
         ],
         lesson_row,
     )?;
@@ -171,7 +170,9 @@ pub fn create_lesson(
         .unwrap_or(teacher_id)
         .to_owned();
     if scope_type == "personal" && scope_id != teacher_id {
-        return Err(DbError::ScopeDenied("个人教案只能归属当前教师".into()));
+        return Err(DbError::InvalidInput(
+            "个人空间的教案只能归属当前教师".into(),
+        ));
     }
     ensure_lesson_space(tx, teacher_id, &scope_type, &scope_id, request.semester_id.as_deref())?;
 
@@ -215,13 +216,15 @@ pub fn create_lesson(
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let Some((assignment_teacher, assignment_class)) = assignment else {
+        let Some(assignment) = assignment else {
             return Err(DbError::InvalidInput("归属任教关系不存在或已结束".into()));
         };
-        if assignment_teacher != teacher_id {
-            return Err(DbError::ScopeDenied("教案只能归属本人有效的任教关系".into()));
+        if assignment.0 != teacher_id {
+            return Err(DbError::InvalidInput(
+                "所选任教关系不属于当前教师，请重新选择".into(),
+            ));
         }
-        if scope_type == "class" && assignment_class != scope_id {
+        if scope_type == "class" && assignment.1 != scope_id {
             return Err(DbError::InvalidInput("归属任教班级与教案空间不一致".into()));
         }
     }
@@ -276,7 +279,9 @@ pub fn save_lesson_version(
 ) -> DbResult<(String, i64)> {
     let lesson = lesson_by_id(tx, &request.lesson_id)?;
     if lesson.author_teacher_id != teacher_id {
-        return Err(DbError::ScopeDenied("只有教案作者可以追加版本".into()));
+        return Err(DbError::InvalidInput(
+            "只能给本机教师自己创建的教案追加版本".into(),
+        ));
     }
     if lesson.status == "archived" {
         return Err(DbError::Conflict("教案已归档，不能追加新版本".into()));
@@ -344,7 +349,61 @@ pub fn save_lesson_version(
         "UPDATE lessons SET updated_at=?2 WHERE id=?1",
         params![lesson.id, now],
     )?;
+    // 新版本带了标题时，教案标题随之更新（历史版本各自保留自己的标题快照）。
+    if let Some(new_title) = title.as_deref().filter(|value| !value.is_empty()) {
+        tx.execute(
+            "UPDATE lessons SET title=?2 WHERE id=?1",
+            params![lesson.id, new_title],
+        )?;
+    }
     Ok((id, version_no))
+}
+
+/// 删除教案（软删除，版本与历史授课记录都保留）。
+///
+/// 仍被未上 / 未停课节关联时先返回风险说明；教师确认后带 force 再删：
+/// 这些课节的教案关联被解除（课节本身保留），已上完的课节继续指向这份教案，历史不受影响。
+pub fn delete_lesson(
+    tx: &Transaction<'_>,
+    teacher_id: &str,
+    id: &str,
+    now: &str,
+    force: bool,
+) -> DbResult<usize> {
+    let lesson = readable_lesson(tx, teacher_id, id)?;
+    if lesson.author_teacher_id != teacher_id {
+        return Err(DbError::InvalidInput(
+            "只能删除本机教师自己创建的教案".into(),
+        ));
+    }
+    let pending: i64 = tx.query_row(
+        "SELECT count(*) FROM schedule_occurrences
+          WHERE lesson_id=?1 AND deleted_at IS NULL AND status NOT IN ('done','cancelled')",
+        params![id],
+        |row| row.get(0),
+    )?;
+    if pending > 0 && !force {
+        return Err(DbError::Risk(
+            RiskInfo::new("删除这份教案会影响到已经排好的课")
+                .impact(format!("有 {pending} 节还没上的课关联这份教案，删除后这些课节保留、但不再关联教案"))
+                .impact("各版本内容和已上课节的授课记录全部保留")
+                .reversible(false)
+                .advice("如果只是暂时不用，可以先不删；或在课程表里把这些课改关联到别的教案"),
+        ));
+    }
+    if pending > 0 {
+        tx.execute(
+            "UPDATE schedule_occurrences SET lesson_id=NULL, updated_at=?2, row_version=row_version+1
+              WHERE lesson_id=?1 AND deleted_at IS NULL AND status NOT IN ('done','cancelled')",
+            params![id, now],
+        )?;
+    }
+    let changed = tx.execute(
+        "UPDATE lessons SET deleted_at=?2, status='archived', updated_at=?2, row_version=row_version+1
+          WHERE id=?1 AND deleted_at IS NULL",
+        params![id, now],
+    )?;
+    Ok(changed)
 }
 
 fn version_row(row: &Row<'_>) -> rusqlite::Result<LessonVersionDto> {
@@ -420,7 +479,9 @@ pub fn set_current_version(
 ) -> DbResult<()> {
     let lesson = readable_lesson(tx, teacher_id, lesson_id)?;
     if lesson.author_teacher_id != teacher_id {
-        return Err(DbError::ScopeDenied("只有教案作者可以设置当前版本".into()));
+        return Err(DbError::InvalidInput(
+            "只能给本机教师自己创建的教案设置当前版本".into(),
+        ));
     }
     let belongs: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM lesson_versions WHERE id=?1 AND lesson_id=?2)",

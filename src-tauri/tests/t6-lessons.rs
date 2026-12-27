@@ -300,26 +300,25 @@ fn lesson_version_lifecycle_scope_and_reopen() {
         .expect("class lesson");
     assert_eq!(class_lesson.scope_type, "class");
 
-    assert_eq!(
-        lessons
-            .create(LessonCreateRequest {
-                title: "无关系班级".into(),
-                subject_id: "sub_chem".into(),
-                scope_type: Some("class".into()),
-                scope_id: Some("class-no-relation".into()),
-                grade: None,
-                textbook_id: None,
-                chapter_id: None,
-                semester_id: Some(semester.id.clone()),
-                teaching_assignment_id: None,
-                template_id: None,
-                lesson_date: None,
-                visibility: None,
-            })
-            .unwrap_err()
-            .code,
-        ErrorCode::ScopeDenied
-    );
+    // 班级空间只要求班级真实存在；教师是否在这个班任教不作限制
+    let missing_class = lessons
+        .create(LessonCreateRequest {
+            title: "班级不存在".into(),
+            subject_id: "sub_chem".into(),
+            scope_type: Some("class".into()),
+            scope_id: Some("class-no-relation".into()),
+            grade: None,
+            textbook_id: None,
+            chapter_id: None,
+            semester_id: Some(semester.id.clone()),
+            teaching_assignment_id: None,
+            template_id: None,
+            lesson_date: None,
+            visibility: None,
+        })
+        .unwrap_err();
+    assert_eq!(missing_class.code, ErrorCode::NotFound, "{}", missing_class.message);
+    assert!(missing_class.message.contains("班级档案不存在"), "{}", missing_class.message);
 
     assert_eq!(
         lessons
@@ -339,7 +338,7 @@ fn lesson_version_lifecycle_scope_and_reopen() {
             })
             .unwrap_err()
             .code,
-        ErrorCode::ScopeDenied
+        ErrorCode::Validation
     );
 
     // ---- keyword 过滤 ----

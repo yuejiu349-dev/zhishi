@@ -78,13 +78,10 @@ fn student_import_undo_move_graduate_and_scope_survive_reopen() {
         .students(None, None, None)
         .expect("preview is read only")
         .is_empty());
-    assert_eq!(
-        service
-            .preview_student_import(&unrelated.id, &semester.id, "001,张三")
-            .unwrap_err()
-            .code,
-        ErrorCode::ScopeDenied
-    );
+    // 没有任教 / 班主任关系的现有班级，教师同样可以导入学生（班级关系只是业务信息）
+    service
+        .preview_student_import(&unrelated.id, &semester.id, "001,张三")
+        .expect("class without relationship can import");
 
     let import = StudentImportCommitRequest {
         class_id: first.id.clone(),

@@ -2,6 +2,41 @@ use std::fmt::{Display, Formatter};
 
 pub type DbResult<T> = Result<T, DbError>;
 
+/// 删除等操作波及其他数据时的说明。
+#[derive(Debug, Clone)]
+pub struct RiskInfo {
+    pub message: String,
+    pub impact: Vec<String>,
+    pub reversible: bool,
+    pub advice: String,
+}
+
+impl RiskInfo {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            impact: Vec::new(),
+            reversible: false,
+            advice: String::new(),
+        }
+    }
+
+    pub fn impact(mut self, item: impl Into<String>) -> Self {
+        self.impact.push(item.into());
+        self
+    }
+
+    pub fn reversible(mut self, value: bool) -> Self {
+        self.reversible = value;
+        self
+    }
+
+    pub fn advice(mut self, value: impl Into<String>) -> Self {
+        self.advice = value.into();
+        self
+    }
+}
+
 #[derive(Debug)]
 pub enum DbError {
     Sqlite(rusqlite::Error),
@@ -12,6 +47,9 @@ pub enum DbError {
     InvalidInput(String),
     Conflict(String),
     ScopeDenied(String),
+    /// 风险提示（不是权限、也不是数据校验）：操作可以做，但会波及其他数据，
+    /// 必须先把影响讲清楚，由教师确认后带 force 重试。
+    Risk(RiskInfo),
     NotFound(String),
     InvalidMigration(String),
     ChecksumMismatch { version: u32 },
@@ -31,6 +69,7 @@ impl Display for DbError {
             Self::InvalidInput(message) => write!(f, "输入不合法: {message}"),
             Self::Conflict(message) => write!(f, "数据冲突: {message}"),
             Self::ScopeDenied(message) => write!(f, "无权访问该学生或班级: {message}"),
+            Self::Risk(risk) => write!(f, "{}", risk.message),
             Self::NotFound(message) => write!(f, "记录不存在或已不可写: {message}"),
             Self::InvalidMigration(message) => write!(f, "迁移定义不合法: {message}"),
             Self::ChecksumMismatch { version } => {

@@ -10,8 +10,10 @@ with open(os.path.join(HERE, "001_init_p0.sql"), encoding="utf-8") as f:
     CURRENT_001 = f.read()
 with open(os.path.join(HERE, "002_v122_history_protection.sql"), encoding="utf-8") as f:
     REAL_002 = f.read()
-with open(os.path.join(HERE, "003_schedule_tasks_notes.sql"), encoding="utf-8") as f:
+with open(os.path.join(HERE, "003_workbench_schedule_workflow.sql"), encoding="utf-8") as f:
     REAL_003 = f.read()
+with open(os.path.join(HERE, "004_profile_multi_teacher.sql"), encoding="utf-8") as f:
+    REAL_004 = f.read()
 
 T0 = "2026-09-01T00:00:00Z"
 D0 = "2026-09-01"
@@ -81,7 +83,7 @@ def seed(con):
     con.execute("INSERT INTO teachers (id,name,staff_no,title,primary_subject_id,status,note,created_at,updated_at,deleted_at) VALUES ('t2','李老师',NULL,NULL,NULL,'active',NULL,?,?,NULL)", (T0, T0))
     con.execute("INSERT INTO academic_years VALUES ('y1','2026-2027','2026-09-01','2027-07-10',1,?,?)", (T0, T0))
     con.execute("INSERT INTO semesters VALUES ('s1','y1','第一学期',1,'2026-09-01','2027-01-20',1,?,?)", (T0, T0))
-    con.execute("INSERT INTO classes VALUES ('c1','y1','初三(2)班','初三',1,'active',NULL,1,?,?,NULL)", (T0, T0))
+    con.execute("INSERT INTO classes (id,academic_year_id,name,grade,class_no,status,note,row_version,created_at,updated_at,deleted_at) VALUES ('c1','y1','初三(2)班','初三',1,'active',NULL,1,?,?,NULL)", (T0, T0))
     con.execute(
         "INSERT INTO teaching_assignments VALUES ('tas1','t1','c1','sub_chem','s1','regular',?,NULL,'active',NULL,NULL,?,?"
         + (",NULL,NULL" if has_v2(con) else "") + ")",
@@ -205,100 +207,170 @@ for label, con in (("全新", fresh), ("升级", upgraded)):
     else:
         record(True, f"{label}库：班级软删除释放同名唯一槽位")
 
-NEW_003_TABLES = ("schedule_rules", "schedule_overrides", "class_sessions",
-                  "session_materials", "work_tasks", "quick_notes")
+def has_v3(con):
+    return con.execute(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='schedule_occurrences'"
+    ).fetchone()[0] == 1
 
 
-def has_003(con):
-    names = {r[0] for r in con.execute(
-        "SELECT name FROM sqlite_master WHERE type='table'")}
-    return all(t in names for t in NEW_003_TABLES)
-
-
-# ---- 003：新装直达最新结构 ----
-fresh3 = connect(CURRENT_001)
-seed(fresh3)
-fresh3.executescript(REAL_003)
-record(has_003(fresh3), "003 全新安装后六张新表齐备")
+# ---- V003：新库直装（001+002 内嵌后追加 003） ----
+fresh_v3 = connect(CURRENT_001)
+seed(fresh_v3)
+fresh_v3.executescript(REAL_003)
+fresh_v3.execute("PRAGMA foreign_keys=ON")
+record(has_v3(fresh_v3), "全新 001 追加 003 后具备 V3 结构（4 新表）")
 record(
-    fresh3.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchone()[0] == 58,
-    "003 后结构数量为 58 表",
+    fresh_v3.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchone()[0] == 56
+    and fresh_v3.execute("SELECT count(*) FROM sqlite_master WHERE type='trigger'").fetchone()[0] == 23,
+    "全新 001+003 结构数量保持 56 表 / 23 触发器",
 )
-record(not fresh3.execute("PRAGMA foreign_key_check").fetchall(), "003 后 foreign_key_check 为空")
 
-# ---- 003：002→003 升级保留旧数据 ----
-upgraded3 = connect(legacy_001())
-seed(upgraded3)
-upgraded3.execute("INSERT INTO app_meta VALUES ('upgrade3-sentinel','保留我',?)", (T0,))
-upgraded3.executescript(REAL_002)
-upgraded3.executescript(REAL_003)
-record(has_003(upgraded3), "002→003 升级后六张新表齐备")
+# ---- V003：旧库升级链（001 → 真实 002 → 真实 003） ----
+upgraded_v3 = connect(legacy_001())
+seed(upgraded_v3)
+upgraded_v3.executescript(REAL_002)
+upgraded_v3.executescript(REAL_003)
+upgraded_v3.execute("PRAGMA foreign_keys=ON")
+record(has_v3(upgraded_v3), "旧库执行真实 002+003 后具备 V3 结构")
 record(
-    upgraded3.execute("SELECT value FROM app_meta WHERE key='upgrade3-sentinel'").fetchone()[0] == "保留我"
-    and upgraded3.execute("SELECT count(*) FROM teachers WHERE id='t1'").fetchone()[0] == 1
-    and upgraded3.execute("SELECT count(*) FROM teaching_assignments WHERE id='tas1'").fetchone()[0] == 1,
-    "002→003 保留既有业务与元数据行",
+    upgraded_v3.execute("SELECT count(*) FROM teachers WHERE id='t1'").fetchone()[0] == 1
+    and upgraded_v3.execute("SELECT value FROM app_meta WHERE key='schema_version'").fetchone()[0] == "3",
+    "旧库升级 003 保留既有业务数据且版本标记为 3",
 )
-record(not upgraded3.execute("PRAGMA foreign_key_check").fetchall(), "002→003 后 foreign_key_check 为空")
 
-# ---- 003：新表关键约束真实生效 ----
-fresh3.execute(
-    "INSERT INTO schedule_rules VALUES ('sr1','t1','tas1','s1',1,1,'08:00','08:45',NULL,NULL,NULL,NULL,?,?,NULL)",
+# ---- V003 核心约束：唯一槽（排除 cancelled）+ 调课外键 ----
+for label, con in (("全新", fresh_v3), ("升级", upgraded_v3)):
+    con.execute(
+        "INSERT INTO lessons (id,author_teacher_id,scope_type,scope_id,created_by,title,subject_id,status,visibility,row_version,created_at,updated_at) "
+        "VALUES ('l1','t1','personal','t1','t1','氧气性质','sub_chem','draft','private',1,?,?)",
+        (T0, T0),
+    )
+    con.execute(
+        "INSERT INTO schedule_occurrences (id,semester_id,class_id,subject_id,teacher_id,lesson_id,occurrence_date,slot,is_recurring,status,created_at,updated_at) "
+        "VALUES ('so1','s1','c1','sub_chem','t1','l1','2026-09-02',1,0,'scheduled',?,?)",
+        (T0, T0),
+    )
+    expect_reject(
+        f"{label}库：同日期同节次唯一槽被拒",
+        lambda con=con: con.execute(
+            "INSERT INTO schedule_occurrences (id,semester_id,class_id,subject_id,teacher_id,lesson_id,occurrence_date,slot,is_recurring,status,created_at,updated_at) "
+            "VALUES ('so2','s1','c1','sub_chem','t1','l1','2026-09-02',1,0,'scheduled',?,?)",
+            (T0, T0),
+        ),
+        "unique",
+    )
+    # cancelled 行不占槽：同一槽允许补一个 cancelled（再补 scheduled 仍被拒，由后续调课登记而不是重复插入）
+    con.execute(
+        "INSERT INTO schedule_occurrences (id,semester_id,class_id,subject_id,teacher_id,lesson_id,occurrence_date,slot,is_recurring,status,created_at,updated_at) "
+        "VALUES ('so3','s1','c1','sub_chem',NULL,NULL,'2026-09-03',2,0,'cancelled',?,?)",
+        (T0, T0),
+    )
+    con.execute(
+        "INSERT INTO schedule_occurrences (id,semester_id,class_id,subject_id,teacher_id,lesson_id,occurrence_date,slot,is_recurring,status,created_at,updated_at) "
+        "VALUES ('so4','s1','c1','sub_chem',NULL,NULL,'2026-09-03',2,0,'scheduled',?,?)",
+        (T0, T0),
+    )
+    record(True, f"{label}库：cancelled 不占唯一槽，可补回 scheduled")
+    con.execute(
+        "INSERT INTO schedule_adjustments (id,occurrence_id,adjustment_kind,target_date,target_slot,reason,applied_at,applied_by) "
+        "VALUES ('sa1','so1','reschedule','2026-09-03',2,'临时调课至周四',?, 't1')",
+        (T0,),
+    )
+    expect_reject(
+        f"{label}库：调课登记外键指向不存在课节被拒",
+        lambda con=con: con.execute(
+            "INSERT INTO schedule_adjustments (id,occurrence_id,adjustment_kind,reason,applied_at,applied_by) "
+            "VALUES ('sa2','no-such-so','cancel','原因足够长',?, 't1')",
+            (T0,),
+        ),
+        "FOREIGN KEY",
+    )
+    record(
+        con.execute("SELECT adjustment_kind FROM schedule_adjustments WHERE id='sa1'").fetchone()[0] == "reschedule",
+        f"{label}库：调课登记可写且 kind=reschedule",
+    )
+
+# ---- V004：旧库升级链（001 → 002 → 003 → 004） ----
+# 先在 V3 库里造真实业务数据，验证 004 回填不丢、不改、不重。
+upgraded_v4 = connect(legacy_001())
+seed(upgraded_v4)
+upgraded_v4.execute("INSERT INTO app_meta VALUES ('self_teacher_id','t1',?)", (T0,))
+upgraded_v4.execute("INSERT INTO classes (id,academic_year_id,name,grade,class_no,status,note,row_version,created_at,updated_at,deleted_at) VALUES ('c2','y1','初三(3)班','初三',3,'active',NULL,1,?,?,NULL)", (T0, T0))
+upgraded_v4.executescript(REAL_002)
+upgraded_v4.executescript(REAL_003)
+upgraded_v4.execute("PRAGMA foreign_keys=ON")
+# V3 状态下插入学生与教材（V3 的这两张表还没有 owner_teacher_id 列）
+upgraded_v4.execute(
+    "INSERT INTO students (id,student_no,name,gender,enrolled_status,note,row_version,created_at,updated_at,deleted_at)"
+    " VALUES ('st_pre','S001','升级前学生','unknown','active',NULL,1,?,?,NULL)",
     (T0, T0),
 )
-expect_reject(
-    "003 同一任教关系同星期同节次规则唯一",
-    lambda: fresh3.execute(
-        "INSERT INTO schedule_rules VALUES ('sr2','t1','tas1','s1',1,1,'09:00','09:45',NULL,NULL,NULL,NULL,?,?,NULL)",
-        (T0, T0),
-    ),
-    "unique",
+upgraded_v4.execute("INSERT INTO textbooks (id,subject_id,name,created_at,updated_at) VALUES ('tb_pre','sub_chem','升级前教材',?,?)", (T0, T0))
+upgraded_v4.executescript(REAL_004)
+upgraded_v4.execute("PRAGMA foreign_keys=ON")
+# 升级后补一条班级归属历史：学生应按最近班级（c2 → t1）推导归属
+upgraded_v4.execute(
+    "INSERT INTO student_class_history (id,student_id,class_id,semester_id,enrolled_on,left_on,reason,note,created_at,updated_at)"
+    " VALUES ('sch1','st_pre','c2','s1',?,NULL,'enroll','升级后补录',?,?)",
+    (D0, T0, T0),
 )
+
+
+def has_v4(con):
+    return con.execute(
+        "SELECT count(*) FROM pragma_table_info('teachers') WHERE name='password_hash'"
+    ).fetchone()[0] == 1 and con.execute(
+        "SELECT count(*) FROM pragma_table_info('classes') WHERE name='owner_teacher_id'"
+    ).fetchone()[0] == 1
+
+
+record(has_v4(upgraded_v4), "旧库执行真实 002+003+004 后具备 V4 结构（9+4 新列）")
+record(
+    upgraded_v4.execute("SELECT value FROM app_meta WHERE key='schema_version'").fetchone()[0] == "4"
+    and upgraded_v4.execute("SELECT count(*) FROM schema_migrations WHERE version=4").fetchone()[0] == 1,
+    "旧库升级 004 版本标记为 4 且迁移记录唯一",
+)
+record(
+    upgraded_v4.execute("SELECT owner_teacher_id FROM classes WHERE id IN ('c1','c2')").fetchall() == [("t1",), ("t1",)]
+    and upgraded_v4.execute("SELECT owner_teacher_id FROM textbooks WHERE id='tb_pre'").fetchone()[0] == "t1"
+    and upgraded_v4.execute("SELECT owner_teacher_id FROM students WHERE id='st_pre'").fetchone()[0] == "t1",
+    "004 旧数据全部回填给升级前当前教师 t1（班级/教材/学生）",
+)
+record(
+    upgraded_v4.execute("SELECT count(*) FROM students WHERE id='st_pre'").fetchone()[0] == 1
+    and upgraded_v4.execute("SELECT name FROM students WHERE id='st_pre'").fetchone()[0] == "升级前学生"
+    and upgraded_v4.execute("SELECT name FROM classes WHERE id='c2'").fetchone()[0] == "初三(3)班",
+    "004 升级不重复导入、不改动原有记录内容",
+)
+record(
+    upgraded_v4.execute("SELECT count(*) FROM teachers").fetchone()[0] == 2
+    and upgraded_v4.execute("SELECT password_hash FROM teachers WHERE id='t1'").fetchone()[0] is None
+    and upgraded_v4.execute("SELECT startup_lock FROM teachers WHERE id='t1'").fetchone()[0] == 0,
+    "004 升级后原教师无密码、不启用启动锁（默认可进）",
+)
+record(not upgraded_v4.execute("PRAGMA foreign_key_check").fetchall(), "004 后 foreign_key_check 为空")
 expect_reject(
-    "003 调课必须给新日期",
-    lambda: fresh3.execute(
-        "INSERT INTO schedule_overrides (id,rule_id,teacher_id,semester_id,session_date,override_type,created_at,updated_at) "
-        "VALUES ('ov1','sr1','t1','s1','2026-09-07','reschedule',?,?)",
-        (T0, T0),
-    ),
+    "升级库：startup_lock 只接受 0/1",
+    lambda: upgraded_v4.execute("UPDATE teachers SET startup_lock=2 WHERE id='t1'"),
     "check",
 )
 expect_reject(
-    "003 补课不得挂规则",
-    lambda: fresh3.execute(
-        "INSERT INTO schedule_overrides (id,rule_id,teacher_id,semester_id,session_date,override_type,new_date,created_at,updated_at) "
-        "VALUES ('ov2','sr1','t1','s1','2026-09-12','makeup','2026-09-12',?,?)",
-        (T0, T0),
-    ),
-    "check",
+    "升级库：classes.owner_teacher_id 指向不存在教师被拒",
+    lambda: upgraded_v4.execute("UPDATE classes SET owner_teacher_id='no-such' WHERE id='c1'"),
+    "FOREIGN KEY",
 )
-fresh3.execute(
-    "INSERT INTO class_sessions (id,session_date,semester_id,teaching_assignment_id,class_id,subject_id,teacher_id,rule_id,created_at,updated_at) "
-    "VALUES ('cs1','2026-09-07','s1','tas1','c1','sub_chem','t1','sr1',?,?)",
-    (T0, T0),
-)
-expect_reject(
-    "003 同一规则同一天只物化一个实例",
-    lambda: fresh3.execute(
-        "INSERT INTO class_sessions (id,session_date,semester_id,teaching_assignment_id,class_id,subject_id,teacher_id,rule_id,created_at,updated_at) "
-        "VALUES ('cs2','2026-09-07','s1','tas1','c1','sub_chem','t1','sr1',?,?)",
-        (T0, T0),
-    ),
-    "unique",
-)
-fresh3.execute(
-    "INSERT INTO work_tasks (id,teacher_id,category,title,source,session_id,created_at,updated_at) "
-    "VALUES ('wt1','t1','prep','备课','schedule','cs1',?,?)",
-    (T0, T0),
-)
-expect_reject(
-    "003 同一实例的自动备课任务幂等唯一",
-    lambda: fresh3.execute(
-        "INSERT INTO work_tasks (id,teacher_id,category,title,source,session_id,created_at,updated_at) "
-        "VALUES ('wt2','t1','prep','备课二','schedule','cs1',?,?)",
-        (T0, T0),
-    ),
-    "unique",
+
+# ---- V004：全新库直装（001 → 003 → 004），无 self_teacher_id 时回填为 NULL 而非失败 ----
+fresh_v4 = connect(CURRENT_001)
+seed(fresh_v4)
+fresh_v4.executescript(REAL_003)
+fresh_v4.executescript(REAL_004)
+fresh_v4.execute("PRAGMA foreign_keys=ON")
+record(has_v4(fresh_v4), "全新 001+003+004 具备 V4 结构")
+record(
+    fresh_v4.execute("SELECT count(*) FROM classes WHERE owner_teacher_id IS NULL").fetchone()[0] == 1
+    and fresh_v4.execute("SELECT value FROM app_meta WHERE key='schema_version'").fetchone()[0] == "4",
+    "无 self_teacher_id 的全新库：owner 留空、升级不失败",
 )
 
 for ok, name, detail in results:

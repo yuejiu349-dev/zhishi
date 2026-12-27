@@ -98,6 +98,7 @@ fn admin_openlesson_growth_lifecycle() {
             assignee_teacher_id: None,
             related_class_id: Some(class.id.clone()),
             related_student_id: None,
+            source_ref: None,
         })
         .expect("create task");
     assert_eq!(task.status, "todo");

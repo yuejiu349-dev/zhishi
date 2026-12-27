@@ -7,8 +7,6 @@ use std::path::Path;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentRecord {
     pub id: String,
-    /// 仅 attachments_linked_to 查询填充：关联行 ID，前端取消关联时使用。
-    pub link_id: Option<String>,
     pub sha256: String,
     pub file_name: String,
     pub mime: Option<String>,
@@ -24,6 +22,16 @@ pub struct NewAttachment {
     pub mime: Option<String>,
     pub size_bytes: u64,
     pub created_at: String,
+}
+
+/// 附件库列表用：一条挂载关系 + 所属附件 + 被挂载对象的名称。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentLinkRow {
+    pub attachment: AttachmentRecord,
+    pub link_id: String,
+    pub link_type: String,
+    pub target_id: String,
+    pub target_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +85,8 @@ pub trait Repository: Send + Sync {
     ) -> Result<String>;
     fn unlink_attachment(&self, link_id: &str) -> Result<usize>;
     fn attachments_linked_to(&self, link_type: &str, link_id: &str) -> Result<Vec<AttachmentRecord>>;
+    /// 附件库全量：每条挂载关系一行，没有任何挂载的附件也占一行（link_id 为空串）。
+    fn attachment_links(&self) -> Result<Vec<AttachmentLinkRow>>;
 
     fn record_backup(&self, backup: &NewBackupRecord) -> Result<()>;
     fn list_backups(&self) -> Result<Vec<BackupDto>>;

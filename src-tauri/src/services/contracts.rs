@@ -16,6 +16,7 @@ pub struct TeacherDto {
     pub title: Option<String>,
     pub primary_subject_id: Option<String>,
     pub updated_at: String,
+    pub startup_lock: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -23,6 +24,177 @@ pub struct TeacherDto {
 pub struct TeacherUpdateRequest {
     pub name: Option<String>,
     pub title: Option<String>,
+}
+
+// ------------------------------------------------------------ 个人中心 / 多教师档案
+
+/// 启动与锁定判断的唯一依据：needs_password=true 时前端必须先渲染锁屏。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityStatusDto {
+    pub teacher: Option<TeacherDto>,
+    pub needs_password: bool,
+    pub locked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TeacherProfileDto {
+    pub id: String,
+    pub name: String,
+    pub title: Option<String>,
+    pub primary_subject_id: Option<String>,
+    pub primary_subject_name: Option<String>,
+    pub avatar_attachment_id: Option<String>,
+    pub teaching_years: Option<i64>,
+    pub grade_scope: Option<String>,
+    pub duty: Option<String>,
+    pub bio: Option<String>,
+    pub has_password: bool,
+    pub password_updated_at: Option<String>,
+    pub startup_lock: bool,
+    /// 任教班级：由任教关系 + 班主任角色派生，不可直接编辑（保持单一事实来源）。
+    pub teaching_classes: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TeacherListItemDto {
+    pub id: String,
+    pub name: String,
+    pub primary_subject_id: Option<String>,
+    pub has_password: bool,
+    pub startup_lock: bool,
+    pub is_current: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeacherCreateRequest {
+    pub name: String,
+    pub primary_subject_id: Option<String>,
+}
+
+/// 所有字段 Option：None=不改，Some("")=清空。允许留空。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeacherProfileUpdateRequest {
+    pub name: Option<String>,
+    pub title: Option<String>,
+    pub primary_subject_id: Option<String>,
+    pub avatar_attachment_id: Option<String>,
+    pub teaching_years: Option<Option<i64>>,
+    pub grade_scope: Option<String>,
+    pub duty: Option<String>,
+    pub bio: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeacherSwitchRequest {
+    pub teacher_id: String,
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TeacherScopeCountsDto {
+    pub classes: i64,
+    pub students: i64,
+    pub textbooks: i64,
+    pub lessons: i64,
+    pub open_lessons: i64,
+    pub schedule_occurrences: i64,
+    pub admin_tasks: i64,
+    pub quick_notes: i64,
+    pub growth_log: i64,
+    pub teaching_assignments: i64,
+    pub class_management_roles: i64,
+    pub ai_providers: i64,
+    pub lesson_workflows: i64,
+}
+
+impl From<crate::repositories::profile::TeacherScopeCounts> for TeacherScopeCountsDto {
+    fn from(value: crate::repositories::profile::TeacherScopeCounts) -> Self {
+        Self {
+            classes: value.classes,
+            students: value.students,
+            textbooks: value.textbooks,
+            lessons: value.lessons,
+            open_lessons: value.open_lessons,
+            schedule_occurrences: value.schedule_occurrences,
+            admin_tasks: value.admin_tasks,
+            quick_notes: value.quick_notes,
+            growth_log: value.growth_log,
+            teaching_assignments: value.teaching_assignments,
+            class_management_roles: value.class_management_roles,
+            ai_providers: value.ai_providers,
+            lesson_workflows: value.lesson_workflows,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TeacherScopeDto {
+    pub teacher: TeacherProfileDto,
+    pub is_current: bool,
+    pub counts: TeacherScopeCountsDto,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeacherDeleteRequest {
+    pub teacher_id: String,
+    /// keep = 软删档案保留数据（默认）；purge = 彻底删除（必须 confirm=true）。
+    pub mode: Option<String>,
+    pub confirm: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TeacherDeleteResultDto {
+    pub deleted_teacher_id: String,
+    pub deleted_name: String,
+    pub mode: String,
+    pub affected: TeacherScopeCountsDto,
+    pub switched_to: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasswordSetRequest {
+    pub new_password: String,
+    pub current_password: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasswordChangeRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasswordClearRequest {
+    pub current_password: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnlockRequest {
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupLockRequest {
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -412,8 +584,6 @@ pub struct AttachmentImportRequest {
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentDto {
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub link_id: Option<String>,
     pub sha256: String,
     pub file_name: String,
     pub mime: Option<String>,
@@ -677,6 +847,8 @@ pub struct AdminTaskDto {
     pub related_class_id: Option<String>,
     pub related_student_id: Option<String>,
     pub source: String,
+    /// 来源引用：关联的课节 ID（schedule_occurrences.id）。
+    pub source_ref: Option<String>,
     pub archived_at: Option<String>,
     pub row_version: i64,
     pub created_at: String,
@@ -708,6 +880,8 @@ pub struct AdminTaskUpsertRequest {
     pub assignee_teacher_id: Option<String>,
     pub related_class_id: Option<String>,
     pub related_student_id: Option<String>,
+    /// 关联的课节 ID；更新时不传表示保持原关联。
+    pub source_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -901,6 +1075,358 @@ pub struct GrowthLogAddRequest {
     pub detail: Option<serde_json::Value>,
 }
 
+// ---------- 今日工作台 / 课程表 / 课程工作流 ----------
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleOccurrenceDto {
+    pub id: String,
+    pub semester_id: String,
+    pub class_id: Option<String>,
+    pub subject_id: Option<String>,
+    pub teacher_id: Option<String>,
+    pub lesson_id: Option<String>,
+    pub occurrence_date: String,
+    pub slot: i64,
+    pub start_time: Option<String>,
+    pub end_time: Option<String>,
+    pub room: Option<String>,
+    pub is_recurring: bool,
+    pub weekday: Option<i64>,
+    pub status: String,
+    pub notes: Option<String>,
+    pub row_version: i64,
+    pub created_at: String,
+    pub updated_at: String,
+    pub class_name: Option<String>,
+    pub subject_name: Option<String>,
+    pub teacher_name: Option<String>,
+    pub lesson_title: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleOccurrenceListRequest {
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
+    pub semester_id: Option<String>,
+    pub class_id: Option<String>,
+    pub include_cancelled: Option<bool>,
+    /// 兼容字段：课程表不再按任教 / 班主任关系过滤，传不传都返回当前教师自己排的全部课程。
+    pub only_my_classes: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleUpsertRequest {
+    pub id: Option<String>,
+    pub semester_id: String,
+    pub occurrence_date: String,
+    pub slot: i64,
+    pub class_id: Option<String>,
+    pub subject_id: Option<String>,
+    pub lesson_id: Option<String>,
+    pub start_time: Option<String>,
+    pub end_time: Option<String>,
+    pub room: Option<String>,
+    pub is_recurring: Option<bool>,
+    pub weekday: Option<i64>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleAdjustmentDto {
+    pub id: String,
+    pub occurrence_id: String,
+    pub adjustment_kind: String,
+    pub target_date: Option<String>,
+    pub target_slot: Option<i64>,
+    pub substitute_teacher_id: Option<String>,
+    pub new_room: Option<String>,
+    pub reason: String,
+    pub applied_at: String,
+    pub applied_by: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleAdjustmentRequest {
+    pub occurrence_id: String,
+    pub adjustment_kind: String,
+    pub target_date: Option<String>,
+    pub target_slot: Option<i64>,
+    pub substitute_teacher_id: Option<String>,
+    pub new_room: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickNoteDto {
+    pub id: String,
+    pub teacher_id: String,
+    pub content: String,
+    pub category: String,
+    pub occurred_at: String,
+    pub class_id: Option<String>,
+    pub student_id: Option<String>,
+    pub lesson_id: Option<String>,
+    pub occurrence_id: Option<String>,
+    pub task_id: Option<String>,
+    pub row_version: i64,
+    pub created_at: String,
+    pub updated_at: String,
+    pub class_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickNoteListRequest {
+    pub category: Option<String>,
+    pub lesson_id: Option<String>,
+    pub occurrence_id: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickNoteUpsertRequest {
+    pub id: Option<String>,
+    pub content: String,
+    pub category: Option<String>,
+    pub occurred_at: Option<String>,
+    pub class_id: Option<String>,
+    pub student_id: Option<String>,
+    pub lesson_id: Option<String>,
+    pub occurrence_id: Option<String>,
+    pub task_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickNoteCategorizeRequest {
+    pub id: String,
+    pub category: String,
+    pub lesson_id: Option<String>,
+    pub task_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowDto {
+    pub id: String,
+    pub occurrence_id: String,
+    pub lesson_id: Option<String>,
+    pub stage: String,
+    pub workflow_version: i64,
+    pub content: serde_json::Value,
+    pub captured_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowUpsertRequest {
+    pub occurrence_id: String,
+    pub lesson_id: Option<String>,
+    pub stage: String,
+    pub content: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowStageRequest {
+    pub occurrence_id: String,
+    pub stage: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TodayOverviewDto {
+    pub today: String,
+    pub weekday: i64,
+    pub weekday_label: String,
+    pub course_count: i64,
+    pub unscheduled_preps: i64,
+    pub overdue_tasks: i64,
+    pub todo_today: i64,
+}
+
+// ---------- 教材 / 章节树（课时 = 叶子章节；P1 后端补全，不改表结构） ----------
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TextbookListRequest {
+    pub subject_id: Option<String>,
+    /// 默认不返回已停用教材。
+    pub include_archived: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextbookUpsertRequest {
+    /// None = 新建；Some = 整体覆盖学科/名称/版本/年级。
+    pub id: Option<String>,
+    pub subject_id: String,
+    pub name: String,
+    pub edition: Option<String>,
+    pub grade: Option<String>,
+}
+
+/// 教材：停用（is_archived）≠ 删除；停用后已有教案引用保持不变。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TextbookDto {
+    pub id: String,
+    pub subject_id: String,
+    pub subject_name: Option<String>,
+    pub name: String,
+    pub edition: Option<String>,
+    pub grade: Option<String>,
+    pub is_archived: bool,
+    pub chapter_count: i64,
+    pub lesson_count: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextbookArchiveRequest {
+    pub id: String,
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterTreeRequest {
+    /// None = 返回所有教材的根节点（各教材根节点混排，按 textbookId 区分）。
+    pub textbook_id: Option<String>,
+    pub subject_id: Option<String>,
+    /// 默认不返回已停用教材的章节树。
+    pub include_archived: Option<bool>,
+}
+
+/// 章节树节点。`is_period` = 没有子节点的叶子，即一个可排课、可挂教案的课时。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterNodeDto {
+    pub id: String,
+    pub textbook_id: Option<String>,
+    pub parent_id: Option<String>,
+    pub seq: i64,
+    pub title: String,
+    pub is_period: bool,
+    pub lesson_count: i64,
+    pub children: Vec<ChapterNodeDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterUpsertRequest {
+    /// None = 新建（此时 textbook_id 必填）。
+    pub id: Option<String>,
+    pub textbook_id: Option<String>,
+    /// Some = 挂到该父章节下；更新时不传表示保持原层级。
+    pub parent_id: Option<String>,
+    pub title: String,
+    /// None = 新建时取同级最大序号 +1；更新时保持原序号（换了层级则排到末尾）。
+    pub seq: Option<i64>,
+    /// 仅更新时有效：把章节提到教材根层级。
+    #[serde(default)]
+    pub make_root: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterDeleteRequest {
+    pub id: String,
+    /// 教师在风险提示里确认“仍然删除”后传 true。
+    pub force: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterDeleteDto {
+    pub deleted: usize,
+}
+
+// ---------- AI Provider 适配层 ----------
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProviderDto {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub base_url: String,
+    pub default_model: String,
+    pub params_json: Option<String>,
+    /// 只暴露"是否已配置"，密钥本体永不出后端。
+    pub has_key: bool,
+    pub is_default: bool,
+    pub status: String,
+    pub last_tested_at: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProviderUpsertRequest {
+    pub id: Option<String>,
+    pub name: String,
+    pub kind: String,
+    pub base_url: Option<String>,
+    pub default_model: String,
+    pub params_json: Option<String>,
+    pub is_default: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSetKeyRequest {
+    pub provider_id: String,
+    pub api_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTestResultDto {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub error_code: String,
+    pub message: String,
+    pub tested_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeepSeekCompatRequest {
+    pub provider_id: String,
+    pub purpose: String,
+    pub model: Option<String>,
+    pub messages: Vec<AiChatMessage>,
+    pub temperature: Option<f64>,
+    pub max_tokens: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChatReplyDto {
+    pub content: String,
+    pub model: String,
+    pub latency_ms: u64,
+    pub tokens_in: Option<i64>,
+    pub tokens_out: Option<i64>,
+}
+
 // ---------- T6 教案与版本管理（契约 §3.4，R1/R2） ----------
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -911,6 +1437,9 @@ pub struct LessonListRequest {
     pub subject_id: Option<String>,
     pub semester_id: Option<String>,
     pub keyword: Option<String>,
+    /// 按教材 / 章节节点过滤（配合教材章节树使用）。
+    pub textbook_id: Option<String>,
+    pub chapter_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -1008,588 +1537,183 @@ pub struct LessonVersionSavedDto {
     pub version_no: i64,
 }
 
-// ---------- 本轮集中完善：课程表 / 授课实例（迁移 003） ----------
+// ---------- 第二阶段：课程表固定课程 / 调整历史 / 同教案授课记录 ----------
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+/// 新增一门固定课程：按学期起止日期把每个上课日展开成实例行。
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ScheduleRuleDto {
-    pub id: String,
-    pub teacher_id: String,
-    pub teaching_assignment_id: String,
+pub struct ScheduleSeriesCreateRequest {
     pub semester_id: String,
-    pub class_id: String,
-    pub class_name: String,
-    pub subject_id: String,
-    pub subject_name: String,
+    /// 1=周一 … 7=周日。
     pub weekday: i64,
-    pub period_no: i64,
-    pub start_time: String,
-    pub end_time: String,
-    pub room: Option<String>,
-    pub default_lesson_id: Option<String>,
-    pub default_chapter_id: Option<String>,
-    pub note: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScheduleRuleUpsertRequest {
-    pub id: Option<String>,
-    pub teaching_assignment_id: String,
-    pub semester_id: String,
-    pub weekday: i64,
-    pub period_no: i64,
-    pub start_time: String,
-    pub end_time: String,
-    pub room: Option<String>,
-    pub default_lesson_id: Option<String>,
-    pub default_chapter_id: Option<String>,
-    pub note: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct ScheduleRuleListRequest {
-    pub semester_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IdRequest {
-    pub id: String,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ScheduleOverrideDto {
-    pub id: String,
-    pub rule_id: Option<String>,
-    pub teacher_id: String,
-    pub teaching_assignment_id: Option<String>,
-    pub class_id: Option<String>,
-    pub class_name: Option<String>,
-    pub subject_id: Option<String>,
-    pub semester_id: String,
-    pub session_date: String,
-    pub override_type: String,
-    pub new_date: Option<String>,
-    pub new_period_no: Option<i64>,
-    pub new_start_time: Option<String>,
-    pub new_end_time: Option<String>,
-    pub substitute_teacher_id: Option<String>,
-    pub substitute_name: Option<String>,
-    pub room: Option<String>,
-    pub note: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScheduleOverrideCreateRequest {
-    pub rule_id: Option<String>,
-    pub teaching_assignment_id: Option<String>,
+    pub slot: i64,
+    /// 连堂节数（1–3），默认 1；第 n 节占用 slot+n-1。
+    pub periods: Option<i64>,
     pub class_id: Option<String>,
     pub subject_id: Option<String>,
-    pub semester_id: String,
-    pub session_date: String,
-    pub override_type: String,
-    pub new_date: Option<String>,
-    pub new_period_no: Option<i64>,
-    pub new_start_time: Option<String>,
-    pub new_end_time: Option<String>,
-    pub substitute_teacher_id: Option<String>,
-    pub substitute_name: Option<String>,
+    pub lesson_id: Option<String>,
+    pub start_time: Option<String>,
+    pub end_time: Option<String>,
     pub room: Option<String>,
-    pub note: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct ScheduleOverrideListRequest {
-    pub semester_id: Option<String>,
+    pub notes: Option<String>,
+    /// all（每周）| odd（单周）| even（双周）；默认 all。周次从学期开始日期所在周算第 1 周。
+    pub week_parity: Option<String>,
+    /// 课程自身的起止日期（须落在学期内），不传即整个学期。
     pub from_date: Option<String>,
     pub to_date: Option<String>,
 }
 
+/// 批量操作结果：affected = 实际写入行数；skipped = 因时段被占用而跳过的行数。
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionDto {
-    pub id: String,
-    pub session_date: String,
+pub struct ScheduleBulkResultDto {
+    pub affected: usize,
+    pub skipped: usize,
+    pub skipped_dates: Vec<String>,
+}
+
+/// 修改整个学期的固定课程：命中“同学期、同星期、同节次”的全部未上课实例。
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleSeriesUpdateRequest {
     pub semester_id: String,
-    pub teaching_assignment_id: Option<String>,
-    pub class_id: String,
-    pub class_name: String,
+    pub weekday: i64,
+    pub slot: i64,
+    /// 用来区分同一时段的单双周两门课；传了就只改这一门。
+    pub class_id: Option<String>,
     pub subject_id: Option<String>,
-    pub subject_name: Option<String>,
-    pub teacher_id: String,
-    pub rule_id: Option<String>,
-    pub override_id: Option<String>,
-    pub period_no: Option<i64>,
+    /// 只改这一天及以后的实例；不传 = 从今天起。
+    pub from_date: Option<String>,
+    pub new_weekday: Option<i64>,
+    pub new_slot: Option<i64>,
+    /// 以下字段 None = 保持不变；clear_lesson = 解除教案关联。
+    pub class_id_new: Option<String>,
+    pub subject_id_new: Option<String>,
+    pub lesson_id_new: Option<String>,
+    pub clear_lesson: Option<bool>,
     pub start_time: Option<String>,
     pub end_time: Option<String>,
     pub room: Option<String>,
-    pub substitute_name: Option<String>,
-    pub session_kind: String,
-    pub status: String,
-    pub lesson_id: Option<String>,
-    pub lesson_title: Option<String>,
-    pub lesson_version_id: Option<String>,
-    pub lesson_version_no: Option<i64>,
-    pub chapter_id: Option<String>,
-    pub chapter_title: Option<String>,
-    pub prep_status: String,
-    pub prep_note: Option<String>,
-    pub actual_progress: Option<String>,
-    pub unfinished: Option<String>,
-    pub reflection: Option<String>,
-    pub next_adjustments: Option<String>,
-    pub observations: Option<String>,
-    pub homework: Option<String>,
-    pub class_adjustments: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
+    pub notes: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionDayRequest {
-    pub date: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionRangeRequest {
-    pub from_date: String,
-    pub to_date: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionLinkLessonRequest {
-    pub session_id: String,
-    pub lesson_id: String,
-    pub chapter_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionUpdatePrepRequest {
-    pub session_id: String,
-    pub prep_status: Option<String>,
-    pub prep_note: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionUpdateRecordRequest {
-    pub session_id: String,
-    pub actual_progress: Option<String>,
-    pub unfinished: Option<String>,
-    pub reflection: Option<String>,
-    pub next_adjustments: Option<String>,
-    pub observations: Option<String>,
-    pub homework: Option<String>,
-    pub class_adjustments: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionLeftoversDto {
-    pub previous_session_id: Option<String>,
-    pub previous_date: Option<String>,
-    pub lesson_title: Option<String>,
-    pub actual_progress: Option<String>,
-    pub unfinished: Option<String>,
-    pub next_adjustments: Option<String>,
-    pub observations: Option<String>,
-}
-
-// ---------- 本轮集中完善：教学材料（契约 §3.4 既有命令补实现） ----------
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct MaterialDto {
+pub struct ScheduleDeleteRequest {
     pub id: String,
-    pub title: String,
-    pub kind: String,
-    pub attachment_id: Option<String>,
-    pub url: Option<String>,
-    pub subject_id: Option<String>,
-    pub grade: Option<String>,
-    pub tags: Option<String>,
-    pub note: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
+    /// 教师在风险提示里确认“仍然删除”后传 true；不传时留有授课记录的课节只返回风险说明。
+    pub force: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct MaterialCreateRequest {
-    pub title: String,
-    pub kind: String,
-    pub attachment_id: Option<String>,
-    pub url: Option<String>,
-    pub subject_id: Option<String>,
-    pub grade: Option<String>,
-    pub tags: Option<String>,
-    pub note: Option<String>,
+pub struct ScheduleDeleteDto {
+    pub deleted: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub struct MaterialListRequest {
-    pub subject_id: Option<String>,
-    pub keyword: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionMaterialLinkRequest {
-    pub session_id: String,
-    pub material_id: String,
-}
-
-// ---------- 本轮集中完善：通用工作任务 / 随手记录（迁移 003） ----------
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkTaskDto {
-    pub id: String,
-    pub teacher_id: String,
-    pub category: String,
-    pub title: String,
-    pub detail: Option<String>,
-    pub source: String,
-    pub source_ref_id: Option<String>,
-    pub session_id: Option<String>,
-    pub session_date: Option<String>,
-    pub class_id: Option<String>,
-    pub class_name: Option<String>,
-    pub priority: String,
-    pub status: String,
-    pub due_at: Option<String>,
-    pub completed_at: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkTaskCreateRequest {
-    pub category: String,
-    pub title: String,
-    pub detail: Option<String>,
-    pub source: Option<String>,
-    pub source_ref_id: Option<String>,
-    pub session_id: Option<String>,
-    pub class_id: Option<String>,
-    pub priority: Option<String>,
-    pub due_at: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkTaskUpdateRequest {
-    pub id: String,
-    pub title: Option<String>,
-    pub detail: Option<String>,
-    pub category: Option<String>,
-    pub priority: Option<String>,
-    pub due_at: Option<String>,
-    pub session_id: Option<String>,
-    pub class_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkTaskListRequest {
-    pub status: Option<String>,
-    pub category: Option<String>,
-    pub date: Option<String>,
-    pub include_done: Option<bool>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkTaskPostponeRequest {
-    pub id: String,
-    pub due_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkTaskSyncDto {
-    pub created: usize,
-    pub removed: usize,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct QuickNoteDto {
-    pub id: String,
-    pub teacher_id: String,
-    pub content: String,
-    pub filed_kind: Option<String>,
-    pub filed_ref_id: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuickNoteCreateRequest {
-    pub content: String,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct QuickNoteListRequest {
-    pub include_filed: Option<bool>,
+pub struct ScheduleAdjustmentListRequest {
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
     pub limit: Option<i64>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuickNoteFileRequest {
-    pub note_id: String,
-    pub target: String,
-    pub category: Option<String>,
-}
-
-// ---------- 本轮集中完善：教材 / 章节目录维护 ----------
-
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct TextbookDto {
+pub struct ScheduleAdjustmentHistoryDto {
     pub id: String,
-    pub subject_id: String,
+    pub occurrence_id: String,
+    pub adjustment_kind: String,
+    pub target_date: Option<String>,
+    pub target_slot: Option<i64>,
+    pub new_room: Option<String>,
+    pub reason: String,
+    pub applied_at: String,
+    /// 被调整课程当前所在的日期与节次。
+    pub occurrence_date: Option<String>,
+    pub slot: Option<i64>,
+    pub class_name: Option<String>,
     pub subject_name: Option<String>,
-    pub name: String,
-    pub edition: Option<String>,
-    pub grade: Option<String>,
-    pub chapter_count: i64,
-    pub created_at: String,
-    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TextbookUpsertRequest {
-    pub id: Option<String>,
-    pub subject_id: String,
-    pub name: String,
-    pub edition: Option<String>,
-    pub grade: Option<String>,
+pub struct WorkflowLessonHistoryRequest {
+    pub lesson_id: String,
+    pub limit: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+/// 同一份教案的历次实际授课记录（计划与实际分开：这里只有工作流快照）。
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct ChapterDto {
+pub struct WorkflowHistoryDto {
     pub id: String,
-    pub textbook_id: String,
-    pub parent_id: Option<String>,
-    pub seq: i64,
-    pub title: String,
-    pub depth: i64,
-    pub lesson_count: i64,
-    pub created_at: String,
+    pub occurrence_id: String,
+    pub occurrence_date: String,
+    pub slot: i64,
+    pub class_name: Option<String>,
+    pub subject_name: Option<String>,
+    pub stage: String,
+    pub workflow_version: i64,
+    pub content: serde_json::Value,
+    pub captured_at: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ChapterUpsertRequest {
-    pub id: Option<String>,
-    pub textbook_id: String,
-    pub parent_id: Option<String>,
-    pub title: String,
-    pub seq: Option<i64>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChapterMoveRequest {
+pub struct TextbookDeleteRequest {
     pub id: String,
-    pub textbook_id: String,
-    pub direction: String,
+    /// 教师在风险提示里确认“仍然删除”后传 true。
+    pub force: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TextbookDeleteDto {
+    pub deleted: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ChapterDeleteRequest {
+pub struct LessonDeleteRequest {
     pub id: String,
-    pub textbook_id: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TextbookListRequest {
-    pub subject_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChapterListRequest {
-    pub textbook_id: String,
+    /// 教师在风险提示里确认“仍然删除”后传 true。
+    pub force: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct ImportChapterRow {
-    pub title: String,
-    pub depth: i64,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct TextbookImportPreviewDto {
-    pub rows: Vec<ImportChapterRow>,
-    pub warnings: Vec<String>,
+pub struct LessonDeleteDto {
+    pub deleted: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TextbookImportPreviewRequest {
-    pub textbook_id: String,
-    pub raw_text: Option<String>,
-    pub file_path: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TextbookImportApplyRequest {
-    pub textbook_id: String,
-    pub rows: Vec<ImportChapterRow>,
-}
-
-// ---------- 本轮集中完善：AI Provider 基础设施 ----------
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AiProviderDto {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub base_url: String,
-    pub default_model: String,
-    pub params_json: Option<String>,
-    pub has_key: bool,
-    pub is_default: bool,
-    pub status: String,
-    pub last_tested_at: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiProviderSaveRequest {
-    pub id: Option<String>,
-    pub name: String,
-    pub kind: Option<String>,
-    pub base_url: String,
-    pub default_model: String,
-    pub params_json: Option<String>,
-    pub api_key: Option<String>,
-    pub is_default: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AiProviderTestDto {
-    pub ok: bool,
-    pub message: String,
-    pub latency_ms: Option<i64>,
-    pub model: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AiChatMessage {
-    pub role: String,
-    pub content: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiChatPreviewRequest {
-    pub provider_id: Option<String>,
-    pub model: Option<String>,
-    pub purpose: String,
-    pub messages: Vec<AiChatMessage>,
-    pub contains_student_data: bool,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AiChatPreviewDto {
+pub struct AiProviderDeleteRequest {
     pub provider_id: String,
-    pub provider_name: String,
-    pub model: String,
-    pub payload_json: String,
-    pub payload_hash: String,
-    pub contains_student_data: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiChatSendRequest {
-    pub provider_id: Option<String>,
-    pub model: Option<String>,
-    pub purpose: String,
-    pub messages: Vec<AiChatMessage>,
-    pub contains_student_data: bool,
-    pub grant_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct AiChatResultDto {
-    pub request_id: String,
-    pub provider_id: String,
-    pub model: String,
-    pub content: String,
-    pub tokens_in: Option<i64>,
-    pub tokens_out: Option<i64>,
+pub struct AttachmentLinkInfoDto {
+    pub link_id: String,
+    pub link_type: String,
+    /// 被挂载对象的 ID。
+    pub target_id: String,
+    /// 关联对象的名称（教案标题、任务标题等）；查不到时为 null。
+    pub target_label: Option<String>,
 }
 
+/// 附件库全量列表项：附件本体 + 它挂在哪些业务对象上。
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct DataGrantDto {
+pub struct AttachmentListDto {
     pub id: String,
-    pub teacher_id: String,
-    pub purpose: String,
-    pub level: String,
-    pub scope_json: String,
-    pub payload_hash: Option<String>,
-    pub include_names: bool,
+    pub sha256: String,
+    pub file_name: String,
+    pub mime: Option<String>,
+    pub size_bytes: u64,
     pub created_at: String,
-    pub expires_at: String,
-    pub used_at: Option<String>,
-    pub revoked_at: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DataGrantCreateRequest {
-    pub purpose: String,
-    pub level: Option<String>,
-    pub scope_json: Option<String>,
-    pub payload_hash: Option<String>,
-    pub include_names: Option<bool>,
-    pub ttl_minutes: Option<i64>,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct TodayCountsDto {
-    pub date: String,
-    pub weekday: i64,
-    pub session_total: usize,
-    pub prep_pending: usize,
-    pub task_todo: usize,
-    pub task_overdue: usize,
+    pub links: Vec<AttachmentLinkInfoDto>,
 }

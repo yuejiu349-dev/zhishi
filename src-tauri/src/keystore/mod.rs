@@ -106,18 +106,12 @@ impl KeyStore {
         String::from_utf8(plain).map_err(|_| CoreError::corrupt("AI 密钥内容编码异常"))
     }
 
-    /// 只判断密钥文件是否存在，不读取内容（供服务商列表的 hasKey 展示）。
-    pub fn has_ai_key(&self, provider: &str) -> bool {
-        self.ai_path(provider)
-            .map(|path| path.is_file())
-            .unwrap_or(false)
-    }
-
+    /// 删除单个服务的密钥文件（AI 设置页"清除密钥"用）。
     pub fn remove_ai_key(&self, provider: &str) -> Result<()> {
         let path = self.ai_path(provider)?;
         if path.exists() {
-            std::fs::remove_file(&path)
-                .map_err(|e| CoreError::io("删除 AI 密钥失败").with_detail(e.to_string()))?;
+            std::fs::remove_file(path)
+                .map_err(|e| CoreError::io("删除密钥文件失败").with_detail(e.to_string()))?;
         }
         Ok(())
     }

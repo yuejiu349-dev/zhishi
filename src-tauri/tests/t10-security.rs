@@ -31,7 +31,7 @@ fn backup_verify_health_integrity_audit_and_restore_roundtrip() {
     ));
     let workstation = WorkstationService::new(repository.clone());
     let lessons = LessonService::new(repository.clone());
-    let backups = BackupService::new(repository.clone(), keystore.clone(), paths.clone(), 2, "0.1.0-t10");
+    let backups = BackupService::new(repository.clone(), keystore.clone(), paths.clone(), 3, "0.1.0-t10");
 
     // ---- 业务数据：教师 + 教案 + 版本 + 学生导入（触发审计） ----
     workstation

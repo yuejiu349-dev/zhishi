@@ -1,32 +1,26 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import {
-  Download,
-  FileWarning,
-  Files,
-  FolderOpen,
-  Link2,
-  LoaderCircle,
-  RefreshCw,
-  Unlink,
-  Upload,
-} from "lucide-react";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { FileWarning, Files, FolderOpen, Link2, LoaderCircle, Save, Unlink, Upload } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { core, CoreCommandError } from "@/lib/commands";
-import type { Attachment, AttachmentLinkType } from "@/types/contracts";
+import { ConfirmDialog, Notice, asErrorText } from "@/components/ui/modal";
+import { core } from "@/lib/commands";
+import { formatTime } from "@/lib/dates";
+import type { AttachmentLibraryItem, AttachmentLinkType, Lesson } from "@/types/contracts";
 
 const LINK_TYPES: { value: AttachmentLinkType; label: string }[] = [
   { value: "lesson", label: "教案" },
-  { value: "lesson_version", label: "教案版本" },
   { value: "material", label: "教学资源" },
-  { value: "student", label: "学生档案" },
   { value: "admin_task", label: "行政事务" },
+  { value: "student", label: "学生档案" },
   { value: "other", label: "其他" },
 ];
+
+const LINK_TYPE_LABEL: Record<string, string> = Object.fromEntries(
+  LINK_TYPES.map((item) => [item.value, item.label]),
+);
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -34,239 +28,119 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 }
 
-function baseName(path: string): string {
-  const parts = path.split(/[\\/]/);
-  return parts[parts.length - 1] || path;
-}
-
-function extensionOf(name: string): string {
-  const dot = name.lastIndexOf(".");
-  return dot > 0 ? name.slice(dot + 1).toUpperCase() : "未知格式";
-}
+type Filter = { linkType: AttachmentLinkType; targetId: string };
 
 export function AttachmentsPage() {
   const [sourcePath, setSourcePath] = useState("");
   const [fileName, setFileName] = useState("");
-  const [picked, setPicked] = useState<{ name: string; ext: string } | null>(null);
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [linkType, setLinkType] = useState<AttachmentLinkType>("lesson");
-  const [linkTargetId, setLinkTargetId] = useState("");
-  const [linked, setLinked] = useState<Attachment[]>([]);
-  const [busy, setBusy] = useState<"import" | "pick" | "link" | "unlink" | "list" | "export" | "refresh" | null>(null);
-  const [error, setError] = useState<CoreCommandError | null>(null);
-  const [message, setMessage] = useState("");
+  const [library, setLibrary] = useState<AttachmentLibraryItem[]>([]);
+  const [lessons, setLessons] = useState<Lesson[]>([]);
+  const [filter, setFilter] = useState<Filter>({ linkType: "lesson", targetId: "" });
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [pendingUnlink, setPendingUnlink] = useState<{ attachmentId: string; linkId: string; label: string } | null>(null);
 
-  /// 附件库全量列表：以后端库为准（attachment_list），重启后仍可见全部附件。
-  const refreshLibrary = useCallback(async () => {
-    setAttachments(await core.attachmentList());
+  const reload = useCallback(async () => {
+    setLibrary(await core.attachmentList());
   }, []);
-
-  const refreshLinked = useCallback(async () => {
-    if (linkTargetId.trim()) {
-      setLinked(await core.attachmentLinkedList(linkType, linkTargetId.trim()));
-    } else {
-      setLinked([]);
-    }
-  }, [linkType, linkTargetId]);
 
   useEffect(() => {
-    let cancelled = false;
-    core
-      .attachmentList()
-      .then((rows) => {
-        if (!cancelled) setAttachments(rows);
-      })
-      .catch((cause) => {
-        if (!cancelled) setError(asError(cause, "读取附件库失败"));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    void reload().catch((cause) => setError(asErrorText(cause, "附件库读取失败")));
+    core.lessonList({}).then(setLessons).catch(() => setLessons([]));
+  }, [reload]);
 
-  /// 选择文件：系统文件对话框选文件后回填路径并展示名称/格式；
-  /// 取消选择时保留已填路径不变；导入仍走原 attachment_import 命令。
-  async function pickFile() {
-    setBusy("pick");
+  async function run(key: string, action: () => Promise<string | void>) {
+    setBusy(key);
     setError(null);
+    setMessage(null);
     try {
-      const selected = await open({
-        multiple: false,
-        directory: false,
-        title: "选择要导入的文件",
-      });
-      if (typeof selected === "string" && selected) {
-        const name = baseName(selected);
-        setSourcePath(selected);
-        setPicked({ name, ext: extensionOf(name) });
-        if (!fileName.trim()) setFileName(name);
-      }
-      // selected 为 null = 用户取消：不改动现有路径与显示名。
+      const text = await action();
+      if (text) setMessage(text);
+      await reload();
     } catch (cause) {
-      setError(
-        new CoreCommandError(
-          "E_INTERNAL",
-          `打开文件选择对话框失败：${cause instanceof Error ? cause.message : "未知错误"}`,
-        ),
-      );
+      setError(asErrorText(cause, "操作失败"));
     } finally {
       setBusy(null);
     }
   }
 
-  async function importAttachment(event: FormEvent) {
+  async function importByPath(path: string) {
+    const imported = await core.attachmentImport(path, fileName.trim() || undefined);
+    setSourcePath("");
+    setFileName("");
+    return `已导入《${imported.fileName}》（${formatBytes(imported.sizeBytes)}）${imported.deduplicated ? "，内容重复，已复用库里已有的那份" : ""}`;
+  }
+
+  function importAttachment(event: FormEvent) {
     event.preventDefault();
-    setBusy("import");
-    setError(null);
-    setMessage("");
-    try {
-      const imported = await core.attachmentImport(
-        sourcePath.trim(),
-        fileName.trim() || undefined,
-      );
-      setMessage(
-        `已导入《${imported.fileName}》（${extensionOf(imported.fileName)} · ${formatBytes(imported.sizeBytes)}）${
-          imported.deduplicated ? "，内容重复已去重" : ""
-        }`,
-      );
-      setSourcePath("");
-      setFileName("");
-      setPicked(null);
-      await refreshLibrary();
-    } catch (cause) {
-      setError(asError(cause, "附件导入失败，请检查文件路径是否正确"));
-    } finally {
-      setBusy(null);
-    }
+    void run("import", () => importByPath(sourcePath.trim()));
   }
 
-  async function linkAttachment(attachmentId: string) {
-    if (!linkTargetId.trim()) {
-      setError(new CoreCommandError("E_VALIDATION", "请先填写要挂载的目标实体 ID"));
+  /** 弹出系统文件选择框；选中后直接导入，取消则保留已填内容、不做任何提示。 */
+  function pickAndImport() {
+    void run("pick", async () => {
+      const picked = await core.dialogPickFile("选择要导入的文件");
+      if (picked.path === null) return "";
+      setBusy("import");
+      return importByPath(picked.path);
+    });
+  }
+
+  function link(attachmentId: string) {
+    const targetId = filter.targetId.trim();
+    if (!targetId) {
+      setError("请先选择要挂到的教案，或填写目标 ID");
       return;
     }
-    setBusy("link");
-    setError(null);
-    try {
-      await core.attachmentLink(attachmentId, linkType, linkTargetId.trim());
-      setMessage("附件已挂载到目标");
-      await refreshLinked();
-    } catch (cause) {
-      setError(asError(cause, "挂载失败"));
-    } finally {
-      setBusy(null);
-    }
+    void run("link", async () => {
+      await core.attachmentLink(attachmentId, filter.linkType, targetId);
+      return "已挂载";
+    });
   }
 
-  /// 解除挂载：用后端返回的关联行 ID 调 attachment_unlink，再以库为准刷新。
-  async function unlinkAttachment(item: Attachment) {
-    if (!item.linkId) {
-      setError(new CoreCommandError("E_VALIDATION", "该条目缺少关联 ID，请先刷新挂载列表"));
-      return;
-    }
-    setBusy("unlink");
-    setError(null);
-    try {
-      await core.attachmentUnlink(item.linkId);
-      setMessage(`已解除《${item.fileName}》的挂载`);
-      await refreshLinked();
-    } catch (cause) {
-      setError(asError(cause, "解除挂载失败"));
-    } finally {
-      setBusy(null);
-    }
+  function unlink() {
+    if (!pendingUnlink) return;
+    const target = pendingUnlink;
+    void run("unlink", async () => {
+      const result = await core.attachmentUnlink(target.linkId);
+      setPendingUnlink(null);
+      return result.removed ? `已解除与「${target.label}」的关联，附件本身还在附件库里` : "这条关联已经不存在了";
+    });
   }
 
-  async function listLinked() {
-    setBusy("list");
-    setError(null);
-    setMessage("");
-    try {
-      await refreshLinked();
-      setMessage("已刷新挂载列表");
-    } catch (cause) {
-      setError(asError(cause, "读取挂载列表失败"));
-    } finally {
-      setBusy(null);
-    }
+  function exportAttachment(attachment: { id: string; fileName: string }) {
+    void run(`export-${attachment.id}`, async () => {
+      const picked = await core.dialogPickSave("选择保存位置", attachment.fileName);
+      if (picked.path === null) return "";
+      const result = await core.attachmentExport(attachment.id, picked.path);
+      return `已导出到 ${result.path}（SHA-256 与库内一致）`;
+    });
   }
 
-  async function reloadLibrary() {
-    setBusy("refresh");
-    setError(null);
-    try {
-      await refreshLibrary();
-      setMessage("已从附件库重新读取全部附件");
-    } catch (cause) {
-      setError(asError(cause, "读取附件库失败"));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  /// 导出：先弹系统保存对话框选位置，取消则不导出；确认后走原 attachment_export。
-  async function exportAttachment(attachment: Attachment) {
-    setError(null);
-    let targetPath: string | null = null;
-    try {
-      targetPath = await save({
-        title: "导出附件到",
-        defaultPath: attachment.fileName,
-      });
-    } catch (cause) {
-      setError(
-        new CoreCommandError(
-          "E_INTERNAL",
-          `打开保存对话框失败：${cause instanceof Error ? cause.message : "未知错误"}`,
-        ),
-      );
-      return;
-    }
-    if (!targetPath) return; // 用户取消导出：不做任何写入。
-    setBusy("export");
-    try {
-      const result = await core.attachmentExport(attachment.id, targetPath);
-      setMessage(`已导出到 ${result.path}（SHA-256 与库内一致）`);
-    } catch (cause) {
-      setError(asError(cause, "导出失败"));
-    } finally {
-      setBusy(null);
-    }
-  }
+  const linked = filter.targetId.trim()
+    ? library.filter((item) => item.links.some((link) => link.linkType === filter.linkType && link.targetId === filter.targetId.trim()))
+    : [];
 
   return (
     <div className="animate-enter mx-auto max-w-[1240px] px-7 py-8">
       <section className="flex items-end justify-between gap-6">
         <div>
-          <Badge variant="secondary" className="mb-3">MVP 0.1 · T7</Badge>
           <h1 className="text-[28px] font-semibold tracking-tight">附件中心</h1>
           <p className="mt-2 text-sm leading-6 text-muted-foreground">
-            附件以内容寻址（SHA-256）加密落盘，重复内容自动去重；挂载关系独立于附件本体。
+            附件加密保存在本机，列表来自数据库，关掉软件再打开仍然在。同一份文件重复导入只存一份。
           </p>
         </div>
-        <Badge variant="outline">附件库共 {attachments.length} 份</Badge>
+        <Badge variant="outline">附件库 {library.length} 份</Badge>
       </section>
 
-      {error ? (
-        <div className="mt-5 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-          [{error.code}] {error.message}
-        </div>
-      ) : null}
-      {message ? (
-        <div className="mt-5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700">
-          {message}
-        </div>
-      ) : null}
+      <Notice error={error} message={message} />
 
       <div className="mt-6 grid grid-cols-[minmax(340px,1fr)_minmax(420px,1.4fr)] gap-5">
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Upload className="h-4 w-4" /> 导入附件
-            </CardTitle>
-            <CardDescription>
-              点「选择文件」从系统对话框挑选，或直接填写本机文件完整路径；AES-256-GCM 加密后进入附件库
-            </CardDescription>
+            <CardTitle className="flex items-center gap-2"><Upload className="h-4 w-4" /> 导入附件</CardTitle>
+            <CardDescription>点「选择文件」直接添加，或填写本机文件完整路径</CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={importAttachment} className="space-y-3">
@@ -276,42 +150,19 @@ export function AttachmentsPage() {
                   <Input
                     id="att-path"
                     value={sourcePath}
-                    onChange={(event) => {
-                      setSourcePath(event.target.value);
-                      setPicked(null);
-                    }}
+                    onChange={(event) => setSourcePath(event.target.value)}
                     placeholder="例：D:\资料\课件.pptx"
-                    required
+                    className="min-w-0 flex-1"
                   />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => void pickFile()}
-                    disabled={busy !== null}
-                    className="shrink-0"
-                  >
-                    {busy === "pick" ? (
-                      <LoaderCircle className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <FolderOpen className="h-4 w-4" />
-                    )}
+                  <Button type="button" variant="outline" className="shrink-0" onClick={() => pickAndImport()} disabled={busy !== null}>
+                    {busy === "pick" ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <FolderOpen className="h-4 w-4" />}
                     选择文件
                   </Button>
                 </div>
-                {picked ? (
-                  <p className="text-xs text-muted-foreground">
-                    已选择：{picked.name} · 格式 {picked.ext}（大小将在导入后由库内记录显示）
-                  </p>
-                ) : null}
               </div>
               <div className="space-y-1">
                 <Label htmlFor="att-name">显示名（可选，默认取文件名）</Label>
-                <Input
-                  id="att-name"
-                  value={fileName}
-                  onChange={(event) => setFileName(event.target.value)}
-                  placeholder="课件：氧气的制取"
-                />
+                <Input id="att-name" value={fileName} onChange={(event) => setFileName(event.target.value)} placeholder="课件：氧气的制取" />
               </div>
               <Button type="submit" disabled={busy !== null || !sourcePath.trim()}>
                 {busy === "import" ? <LoaderCircle className="h-4 w-4 animate-spin" /> : null}
@@ -323,12 +174,8 @@ export function AttachmentsPage() {
 
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Link2 className="h-4 w-4" /> 挂载到业务实体
-            </CardTitle>
-            <CardDescription>
-              选择类型并填目标 ID（如教案 ID），再对下方附件点「挂载」；解挂走后端命令并以库为准刷新
-            </CardDescription>
+            <CardTitle className="flex items-center gap-2"><Link2 className="h-4 w-4" /> 挂载到业务对象</CardTitle>
+            <CardDescription>选好类型和目标后，在下方附件库里对任意附件点「挂载」</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
@@ -336,56 +183,50 @@ export function AttachmentsPage() {
                 <Label htmlFor="att-link-type">挂载类型</Label>
                 <select
                   id="att-link-type"
-                  value={linkType}
-                  onChange={(event) => setLinkType(event.target.value as AttachmentLinkType)}
+                  value={filter.linkType}
+                  onChange={(event) => setFilter({ linkType: event.target.value as AttachmentLinkType, targetId: "" })}
                   className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm"
                 >
                   {LINK_TYPES.map((item) => (
-                    <option key={item.value} value={item.value}>
-                      {item.label}
-                    </option>
+                    <option key={item.value} value={item.value}>{item.label}</option>
                   ))}
                 </select>
               </div>
               <div className="space-y-1">
-                <Label htmlFor="att-link-id">目标实体 ID</Label>
-                <Input
-                  id="att-link-id"
-                  value={linkTargetId}
-                  onChange={(event) => setLinkTargetId(event.target.value)}
-                  placeholder="lesson-…"
-                />
+                <Label htmlFor="att-link-id">{filter.linkType === "lesson" ? "挂到哪份教案" : "目标 ID"}</Label>
+                {filter.linkType === "lesson" ? (
+                  <select
+                    id="att-link-id"
+                    value={filter.targetId}
+                    onChange={(event) => setFilter({ ...filter, targetId: event.target.value })}
+                    className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm"
+                  >
+                    <option value="">选择教案</option>
+                    {lessons.map((item) => (
+                      <option key={item.id} value={item.id}>{item.title}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <Input id="att-link-id" value={filter.targetId} onChange={(event) => setFilter({ ...filter, targetId: event.target.value })} placeholder="例：任务 ID" />
+                )}
               </div>
             </div>
-            <Button variant="outline" onClick={() => void listLinked()} disabled={busy !== null || !linkTargetId.trim()}>
-              {busy === "list" ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Files className="h-4 w-4" />}
-              读取该目标的挂载列表
+            <Button variant="outline" onClick={() => setFilter({ ...filter })} disabled={!filter.targetId.trim()}>
+              <Files className="h-4 w-4" /> 查看该对象下的附件
             </Button>
-
             <div className="space-y-2">
               {linked.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  {linkTargetId.trim() ? "该目标暂无挂载附件。" : "填写目标 ID 后可读取挂载列表。"}
-                </p>
+                <p className="text-sm text-muted-foreground">{filter.targetId.trim() ? "该对象下还没有挂载附件。" : "选好类型和目标后可查看它下的附件。"}</p>
               ) : (
                 linked.map((item) => (
-                  <div key={item.linkId ?? item.id} className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
+                  <div key={item.id} className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
                     <div className="min-w-0">
                       <div className="truncate text-sm font-medium">{item.fileName}</div>
-                      <div className="text-xs text-muted-foreground">
-                        {formatBytes(item.sizeBytes)} · {item.createdAt.slice(0, 10)}
-                      </div>
+                      <div className="text-xs text-muted-foreground">{formatBytes(item.sizeBytes)} · {formatTime(item.createdAt)}</div>
                     </div>
-                    <div className="flex gap-2">
-                      <Button size="sm" variant="outline" onClick={() => void exportAttachment(item)} disabled={busy !== null}>
-                        {busy === "export" ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-                        导出
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={() => void unlinkAttachment(item)} disabled={busy !== null}>
-                        {busy === "unlink" ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Unlink className="h-4 w-4" />}
-                        解挂
-                      </Button>
-                    </div>
+                    <Button size="sm" variant="ghost" onClick={() => setPendingUnlink({ attachmentId: item.id, linkId: item.links.find((link) => link.linkType === filter.linkType && link.targetId === filter.targetId.trim())!.linkId, label: item.fileName })} disabled={busy !== null}>
+                      <Unlink className="h-4 w-4" /> 解除关联
+                    </Button>
                   </div>
                 ))
               )}
@@ -396,46 +237,61 @@ export function AttachmentsPage() {
 
       <section className="mt-7">
         <div className="mb-3 flex items-end justify-between">
-          <h2 className="text-lg font-semibold">附件库（全部）</h2>
-          <Button size="sm" variant="outline" onClick={() => void reloadLibrary()} disabled={busy !== null}>
-            {busy === "refresh" ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-            刷新
-          </Button>
+          <h2 className="text-lg font-semibold">附件库</h2>
+          <span className="text-xs text-muted-foreground">按导入时间倒序 · 名称、大小、导入时间、挂载位置</span>
         </div>
-        {attachments.length === 0 ? (
+        {library.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
             <FileWarning className="mx-auto mb-2 h-5 w-5" />
-            附件库还是空的。用上方「选择文件」导入第一份附件。
+            附件库是空的。左上角导入文件后会出现在这里。
           </div>
         ) : (
           <div className="space-y-2">
-            {attachments.map((item) => (
-              <div key={item.id} className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
-                <div className="min-w-0">
+            {library.map((item) => (
+              <div key={item.id} className="flex flex-wrap items-center gap-3 rounded-lg border border-border px-3 py-2">
+                <div className="min-w-[220px] flex-1">
                   <div className="truncate text-sm font-medium">{item.fileName}</div>
-                  <div className="font-mono text-xs text-muted-foreground">{item.sha256.slice(0, 16)}…</div>
+                  <div className="font-mono text-xs text-muted-foreground" title={item.sha256}>SHA-256 {item.sha256.slice(0, 16)}…</div>
                 </div>
-                <div className="flex items-center gap-2">
-                  {item.deduplicated ? <Badge variant="secondary">去重</Badge> : null}
-                  <span className="text-xs text-muted-foreground">{formatBytes(item.sizeBytes)}</span>
-                  <Button size="sm" variant="outline" onClick={() => void linkAttachment(item.id)} disabled={busy !== null || !linkTargetId.trim()}>
-                    挂载
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => void exportAttachment(item)} disabled={busy !== null}>
-                    <Download className="h-4 w-4" />
-                  </Button>
+                <span className="text-xs text-muted-foreground">{formatBytes(item.sizeBytes)}</span>
+                <span className="text-xs text-muted-foreground">{formatTime(item.createdAt)}</span>
+                <div className="flex min-w-[200px] flex-1 flex-wrap gap-1">
+                  {item.links.length === 0 ? (
+                    <span className="text-xs text-muted-foreground">未挂载</span>
+                  ) : (
+                    item.links.map((link) => (
+                      <button
+                        key={link.linkId}
+                        type="button"
+                        title="点一下解除这条关联"
+                        onClick={() => setPendingUnlink({ attachmentId: item.id, linkId: link.linkId, label: `${LINK_TYPE_LABEL[link.linkType] ?? link.linkType}：${link.targetLabel ?? link.targetId}` })}
+                        className="rounded-md border border-border bg-secondary/60 px-2 py-0.5 text-xs hover:border-destructive"
+                      >
+                        {LINK_TYPE_LABEL[link.linkType] ?? link.linkType}：{link.targetLabel ?? link.targetId}
+                      </button>
+                    ))
+                  )}
                 </div>
+                <Button size="sm" variant="outline" onClick={() => link(item.id)} disabled={busy !== null || !filter.targetId.trim()}>
+                  <Link2 className="h-3.5 w-3.5" /> 挂载
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => exportAttachment(item)} disabled={busy !== null} aria-label="导出">
+                  {busy === `export-${item.id}` ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                  导出
+                </Button>
               </div>
             ))}
           </div>
         )}
       </section>
+
+      <ConfirmDialog
+        open={pendingUnlink !== null}
+        title="解除这条关联？"
+        message={pendingUnlink ? <>附件与「{pendingUnlink.label}」不再关联。文件本身仍保留在附件库里，可以再挂到别处。</> : null}
+        confirmLabel="解除关联" busy={busy === "unlink"}
+        onConfirm={unlink} onCancel={() => setPendingUnlink(null)}
+      />
     </div>
   );
-}
-
-function asError(cause: unknown, fallback: string): CoreCommandError {
-  return cause instanceof CoreCommandError
-    ? cause
-    : new CoreCommandError("E_INTERNAL", fallback);
 }

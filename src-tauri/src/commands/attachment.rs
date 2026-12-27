@@ -61,6 +61,19 @@ pub async fn attachment_unlink(
 }
 
 #[tauri::command]
+pub async fn attachment_list(
+    state: State<'_, CoreState>,
+) -> CommandResult<Vec<AttachmentListDto>> {
+    let policy = state.policy.clone();
+    let service = state.attachments.clone();
+    run_command(move || {
+        policy.ensure(Action::AttachmentRead)?;
+        service.list()
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn attachment_linked_list(
     state: State<'_, CoreState>,
     request: AttachmentLinkedRequest,
@@ -70,19 +83,6 @@ pub async fn attachment_linked_list(
     run_command(move || {
         policy.ensure(Action::AttachmentRead)?;
         service.linked(request)
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn attachment_list(
-    state: State<'_, CoreState>,
-) -> CommandResult<Vec<AttachmentDto>> {
-    let policy = state.policy.clone();
-    let service = state.attachments.clone();
-    run_command(move || {
-        policy.ensure(Action::AttachmentRead)?;
-        service.list_all()
     })
     .await
 }

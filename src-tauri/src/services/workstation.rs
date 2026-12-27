@@ -22,20 +22,7 @@ impl WorkstationService {
         self.repository.self_teacher()
     }
 
-    pub fn update_teacher(&self, request: TeacherUpdateRequest) -> Result<TeacherDto> {
-        let name = request.name.as_deref().map(str::trim);
-        if name.is_some_and(|value| value.is_empty()) {
-            return Err(CoreError::validation("教师姓名不能为空"));
-        }
-        if name.is_some_and(|value| value.chars().count() > 40) {
-            return Err(CoreError::validation("教师姓名不能超过 40 个字符"));
-        }
-        let title = request.title.as_deref().map(str::trim);
-        if title.is_some_and(|value| value.chars().count() > 40) {
-            return Err(CoreError::validation("职称不能超过 40 个字符"));
-        }
-        self.repository.upsert_self_teacher(name, title)
-    }
+    // 教师资料修改已统一迁至 ProfileService（个人中心与旧入口共用一条校验路径）。
 
     pub fn years(&self) -> Result<Vec<YearDto>> {
         self.repository.list_years()

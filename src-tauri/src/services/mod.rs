@@ -5,10 +5,11 @@ pub mod contracts;
 pub mod error;
 pub mod fsutil;
 pub mod lesson;
-pub mod library;
 pub mod policy;
+pub mod profile;
 pub mod repository;
-pub mod schedule;
+pub mod textbook;
+pub mod workbench;
 pub mod workstation;
 pub mod workspace;
 
@@ -85,20 +86,10 @@ pub(crate) fn iso8601_at(seconds: u64) -> String {
     )
 }
 
-pub(crate) pub(crate) fn iso8601_now() -> String {
+pub(crate) fn iso8601_now() -> String {
     iso8601_at(unix_seconds())
 }
 
 pub(crate) fn iso8601_after(seconds: u64) -> String {
     iso8601_at(unix_seconds().saturating_add(seconds))
-}
-
-/// 当前时刻 + 指定分钟的 ISO8601（UTC），用于数据授权等短时效时间戳。
-pub(crate) fn iso8601_after_minutes(minutes: i64) -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
-        + minutes * 60;
-    format_iso8601_utc(seconds.div_euclid(86_400), seconds.rem_euclid(86_400))
 }

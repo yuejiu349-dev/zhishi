@@ -44,6 +44,18 @@ pub struct CoreError {
     pub detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// 风险提示：前端据此弹出“说明影响 → 教师确认 → 带 force 重试”的二次确认。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk: Option<RiskNotice>,
+}
+
+/// 给教师看的风险说明：做什么、影响哪些数据、能不能撤销、推荐怎么做。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RiskNotice {
+    pub summary: String,
+    pub impact: Vec<String>,
+    pub reversible: bool,
+    pub advice: String,
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;
@@ -55,7 +67,13 @@ impl CoreError {
             message: message.into(),
             detail: None,
             hint: None,
+            risk: None,
         }
+    }
+
+    pub fn with_risk(mut self, risk: RiskNotice) -> Self {
+        self.risk = Some(risk);
+        self
     }
 
     pub fn validation(message: impl Into<String>) -> Self {

@@ -2,8 +2,8 @@ use crate::crypto::{open, random_bytes, seal, sha256_hex, Key};
 use crate::keystore::KeyStore;
 use crate::services::contracts::{
     AttachmentDto, AttachmentExportDto, AttachmentExportRequest, AttachmentImportRequest,
-    AttachmentLinkDto, AttachmentLinkRequest, AttachmentLinkedRequest, AttachmentUnlinkDto,
-    AttachmentUnlinkRequest,
+    AttachmentLinkDto, AttachmentLinkInfoDto, AttachmentLinkRequest, AttachmentLinkedRequest,
+    AttachmentListDto, AttachmentUnlinkDto, AttachmentUnlinkRequest,
 };
 use crate::services::error::{CoreError, Result};
 use crate::services::fsutil::{atomic_replace, publish_immutable, tmp_for, write_synced};
@@ -146,16 +146,6 @@ impl AttachmentService {
     }
 
     /// 列出挂在某业务实体上的全部附件（含去重后的真实文件信息）。
-    /// 附件中心全量列表：返回库内全部未删除附件（不限本会话导入）。
-    pub fn list_all(&self) -> Result<Vec<AttachmentDto>> {
-        Ok(self
-            .repository
-            .attachments_for_backup()?
-            .into_iter()
-            .map(|record| to_dto(record, false))
-            .collect())
-    }
-
     pub fn linked(&self, request: AttachmentLinkedRequest) -> Result<Vec<AttachmentDto>> {
         let link_type = request.link_type.trim();
         if !LINK_TYPES.contains(&link_type) {
@@ -168,6 +158,39 @@ impl AttachmentService {
             .repository
             .attachments_linked_to(link_type, request.link_id.trim())?;
         Ok(records.into_iter().map(|record| to_dto(record, false)).collect())
+    }
+
+    /// 附件库全量列表：从数据库读取，重启后仍在；每个附件带上它的全部挂载关系。
+    pub fn list(&self) -> Result<Vec<AttachmentListDto>> {
+        let rows = self.repository.attachment_links()?;
+        let mut order: Vec<String> = Vec::new();
+        let mut by_id: std::collections::HashMap<String, AttachmentListDto> = std::collections::HashMap::new();
+        for row in rows {
+            let entry = by_id.entry(row.attachment.id.clone()).or_insert_with(|| {
+                order.push(row.attachment.id.clone());
+                AttachmentListDto {
+                    id: row.attachment.id.clone(),
+                    sha256: row.attachment.sha256.clone(),
+                    file_name: row.attachment.file_name.clone(),
+                    mime: row.attachment.mime.clone(),
+                    size_bytes: row.attachment.size_bytes,
+                    created_at: row.attachment.created_at.clone(),
+                    links: Vec::new(),
+                }
+            });
+            if !row.link_id.is_empty() {
+                entry.links.push(AttachmentLinkInfoDto {
+                    link_id: row.link_id,
+                    link_type: row.link_type,
+                    target_id: row.target_id,
+                    target_label: row.target_label,
+                });
+            }
+        }
+        Ok(order
+            .into_iter()
+            .filter_map(|id| by_id.remove(&id))
+            .collect())
     }
 
     pub(crate) fn install_ciphertext(
@@ -207,7 +230,6 @@ pub(crate) fn verify_plain(expected_sha: &str, expected_size: u64, plain: &[u8])
 fn to_dto(record: AttachmentRecord, deduplicated: bool) -> AttachmentDto {
     AttachmentDto {
         id: record.id,
-        link_id: record.link_id,
         sha256: record.sha256,
         file_name: record.file_name,
         mime: record.mime,

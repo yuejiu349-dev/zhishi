@@ -44,11 +44,15 @@ pub async fn teacher_update(
     state: State<'_, CoreState>,
     request: TeacherUpdateRequest,
 ) -> CommandResult<TeacherDto> {
-    let service = state.workstations.clone();
+    // 旧入口（教师与班级页改名/职称）：统一走 ProfileService，与个人中心共用一条校验与写入路径。
+    let service = state.profile.clone();
     let policy = state.policy.clone();
     run_command(move || {
         policy.ensure(Action::IdentityWrite)?;
-        let teacher = service.update_teacher(request)?;
+        let teacher = service.update_self_basic(
+            request.name.as_deref(),
+            request.title.as_deref(),
+        )?;
         policy.activate(teacher.id.clone())?;
         Ok(teacher)
     })
